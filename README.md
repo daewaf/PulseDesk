@@ -1,0 +1,57 @@
+<p align="center"><img src="assets/PulseDesk.svg" width="88" alt="PulseDesk"></p>
+
+# PulseDesk
+
+使用 Rust、Tao、Wry 和 WebView2 构建的 Windows x64 桌面代理客户端。支持从本地 v2rayN 导入配置，使用 Xray 和 sing-box 处理代理协议。
+
+## 主要功能
+
+- **节点与测速**　切换节点，批量测试连接延迟，按延迟筛选后测速或全量测速。
+- **订阅与分流**　管理 HTTPS 订阅、分流规则、DNS 和 Windows 用户代理。
+- **流量监控**　显示当前出口的上下行速率、累计流量及最近 60 秒曲线。
+- **自动切换**　支持标准模式和一主两热备。热备需要通过健康检查才能接管。
+- **Codex 智能保护**　可选用本机已登录的 Codex CLI 验证 HTTP 和 WebSocket。静默复查默认 10 秒。空闲和等待回复本身不会触发换线。
+
+## 从源码运行
+
+需要 Windows x64、Rust MSVC 工具链、Visual Studio C++ 生成工具、Windows SDK 和 WebView2 Runtime。建议使用 Rust 1.91.1 或更高版本。
+
+```powershell
+.\build.ps1
+.\PulseDesk.exe --root "C:\Apps\v2rayN"
+```
+
+将示例路径改为可信的 v2rayN 安装目录。首次启动也可以自动识别正在运行的 v2rayN。程序只读导入 `guiConfigs` 中的配置和数据库，从 `bin` 复制所需内核及地理数据到本机运行目录。仓库不分发这些第三方文件，不提供订阅、节点或账号。
+
+本版针对 v2rayN 7.x 的 VLESS TCP + REALITY、VLESS WS + TLS 和 Hysteria2。导入后配置独立保存，不会与 v2rayN 双向同步。暂未支持 TUN、PAC 和完整的 Clash 配置导入。
+
+如果要接管 Windows 用户代理，请先退出原代理客户端，在「连接」页确认实际端口和节点状态，再开启「系统代理」。正常关闭时程序会尝试恢复原设置。仅使用本地代理时可保持开关关闭。
+
+## 命令行测速
+
+```powershell
+.\PulseDesk.exe --mode latency --out .\latency.json | Out-String
+.\PulseDesk.exe --mode smart --remember | Out-String
+.\PulseDesk.exe --mode full --out .\batch.json | Out-String
+```
+
+测速会使用当前订阅的流量。智能模式优先测试低延迟节点，全量模式会对更多可用节点发起下载请求。
+
+## 验证
+
+```powershell
+cargo fmt --check
+cargo clippy --locked --release --all-targets -- -D warnings
+cargo test --locked --release
+cargo build --locked --release
+```
+
+常规单元测试不要求真实订阅。标有 `#[ignore]` 的联网测试需在隔离环境中按需执行。可使用 `./tests/verify-codex.ps1 -Case stall` 复测长等待和写入阻塞。该脚本需要已有的本机智能无感配置、可用的 Codex CLI 和 Python 3，会临时复制加密配置并发起网络诊断。
+
+Windows 图标已随构建嵌入。只在修改 SVG 原稿后需要安装 Node.js、`playwright-core` 和 Edge，然后执行 `node assets/export-icon.cjs`。
+
+## 使用边界
+
+切换节点后，新连接使用新出口。已有 TCP 连接不能无损迁移，应用可能需要自动重试。若只有某一条回复不再返回，但代理写入和网络检查都正常，客户端会继续等待，避免中断正常思考。
+
+有关本地存储、网络请求和发布检查，参见[安全与隐私说明](SECURITY.md)。

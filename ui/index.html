@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"
+    />
+    <title>PulseDesk</title>
+    <style>
+      /* style */
+      /* desk-style */
+    </style>
+  </head>
+  <body data-page="home">
+    <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <defs>
+        <symbol id="pulse" viewBox="0 0 32 32"><path d="M3 16h6l4-10 6 20 4-10h6" /></symbol>
+        <symbol id="refresh" viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-.8 6M20 4v6h-6" /></symbol>
+        <symbol id="question" viewBox="0 0 24 24">
+          <circle cx="12" cy="12" r="9" />
+          <path d="M9 9a3 3 0 1 1 5 2.2c-1.5 1-2 1.2-2 2.2M12 17v.1" />
+        </symbol>
+        <symbol id="play" viewBox="0 0 24 24"><path d="M7 5 19 12 7 19Z" fill="currentColor" /></symbol>
+        <symbol id="square" viewBox="0 0 24 24">
+          <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" />
+        </symbol>
+        <symbol id="search" viewBox="0 0 24 24">
+          <circle cx="10.3" cy="10.3" r="6.6" />
+          <path d="m15.5 15.5 5 5" />
+        </symbol>
+        <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18" /></symbol>
+        <symbol id="quick" viewBox="0 0 24 24"><path d="M13.5 2 4 14h7l-1 8 10-13h-8z" /></symbol>
+        <symbol id="star" viewBox="0 0 24 24">
+          <path d="m10 3 2.4 6.6L19 12l-6.6 2.4L10 21l-2.4-6.6L1 12l6.6-2.4zM19 2v5M16.5 4.5h5" />
+        </symbol>
+        <symbol id="layers" viewBox="0 0 24 24">
+          <path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5" />
+        </symbol>
+        <symbol id="safe" viewBox="0 0 24 24">
+          <path d="M12 2 4 5v7q0 6 8 10 8-4 8-10V5zM8 12l3 3 5-6" />
+        </symbol>
+        <symbol id="clock" viewBox="0 0 24 24">
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 7v5l3 2" />
+        </symbol>
+        <symbol id="more" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5" /></symbol>
+        <symbol id="bolt" viewBox="0 0 24 24">
+          <path d="M4 18a9 9 0 1 1 16 0M12 15l5-6" />
+          <circle cx="12" cy="15" r="1.4" />
+        </symbol>
+      </defs>
+    </svg>
+    <header>
+      <div class="brand">
+        <div class="logo" aria-hidden="true"><!-- logo --></div>
+        PulseDesk
+      </div>
+      <nav id="nav">
+        <button data-page="home">连接</button><button data-page="bench">测速</button
+        ><button data-page="subs">订阅</button><button data-page="routes">分流</button
+        ><button data-page="settings">设置</button>
+      </nav>
+      <div class="space"></div>
+      <span id="source"><i></i>读取 v2rayN 中</span>
+      <button id="load" class="icon" title="刷新列表与最近一次测速" aria-label="刷新分组">
+        <svg><use href="#refresh" /></svg>
+      </button>
+      <button id="tray" class="icon" title="隐藏到托盘" aria-label="隐藏到托盘">
+        <svg><path d="M3 13v6h18v-6M12 2v12m-5-5 5 5 5-5" /></svg>
+      </button>
+      <button id="help" class="icon" title="测速说明" aria-label="测速说明">
+        <svg><use href="#question" /></svg>
+      </button>
+    </header>
+    <main>
+      <!-- desk -->
+      <section class="hero">
+        <div class="summary">
+          <div class="stamp"><span id="status">准备就绪</span><span id="stamp"></span></div>
+          <div class="stats">
+            <div>
+              <div>真连接可用</div>
+              <strong id="usable">—</strong><span id="denom"></span>
+            </div>
+            <div>
+              <div>延迟中位数</div>
+              <strong id="median">—</strong><small>ms</small>
+            </div>
+            <div>
+              <div>最高采样速率</div>
+              <strong id="peak">—</strong><small>MB/s</small>
+            </div>
+          </div>
+        </div>
+        <div class="plot">
+          <div class="plothead"><span>有效延迟分布</span><span id="range"></span></div>
+          <div id="bars"></div>
+          <div id="plotlegend">
+            <span><i></i>≤ 150 ms</span><span><i></i>151–300 ms</span><span><i></i>＞ 300 ms</span>
+          </div>
+        </div>
+        <div id="track"><div id="progress"></div></div>
+      </section>
+      <section class="controls">
+        <div class="seg" id="modes">
+          <button data-mode="latency">
+            <svg><use href="#quick" /></svg>真连接
+          </button>
+          <button data-mode="smart">
+            <svg><use href="#star" /></svg>智能优选
+          </button>
+          <button data-mode="full">
+            <svg><use href="#layers" /></svg>全量采样
+          </button>
+        </div>
+        <div class="space"></div>
+        <span id="hint"></span>
+        <button id="go" disabled>
+          <svg><use href="#play" /></svg>开始测速
+        </button>
+      </section>
+      <div id="warning" hidden role="alert"></div>
+      <section class="results">
+        <div class="tools">
+          <h2>节点列表</h2>
+          <b id="num">0</b>
+          <button id="clear" hidden></button>
+          <div class="space"></div>
+          <label class="find"
+            ><svg><use href="#search" /></svg
+            ><input
+              type="search"
+              id="query"
+              aria-label="搜索节点"
+              placeholder="搜索节点或协议"
+              autocomplete="off"
+          /></label>
+          <select id="filter" aria-label="筛选状态">
+            <option value="all">全部状态</option>
+            <option value="ok">真连接可用</option>
+            <option value="speed">采样完成</option>
+            <option value="error">测试异常</option>
+            <option value="failed">连接失败</option>
+            <option value="untested">未测试</option>
+          </select>
+        </div>
+        <div class="scroll">
+          <table>
+            <colgroup>
+              <col style="width: 4.4%" />
+              <col style="width: 28.6%" />
+              <col style="width: 12%" />
+              <col style="width: 13%" />
+              <col style="width: 17%" />
+              <col style="width: 13%" />
+              <col style="width: 12%" />
+            </colgroup>
+            <thead>
+              <tr>
+                <th><input type="checkbox" id="pick" aria-label="选择筛选结果" /></th>
+                <th data-sort="name">节点名称</th>
+                <th data-sort="kind">协议</th>
+                <th data-sort="ms">真延迟</th>
+                <th data-sort="speed">下载采样</th>
+                <th data-sort="status">状态</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="body"></tbody>
+          </table>
+          <div hidden id="empty">暂无匹配的节点</div>
+        </div>
+        <footer>
+          <span
+            ><svg><use href="#safe" /></svg>独立内核 · 本机回环</span
+          ><span id="sample"></span>
+          <div class="space"></div>
+          <span
+            ><svg><use href="#clock" /></svg><span id="elapsed">尚未运行</span></span
+          >
+        </footer>
+      </section>
+    </main>
+    <dialog id="about">
+      <div class="tools">
+        <h2>测速说明</h2>
+        <div class="space"></div>
+        <button id="dismiss" class="icon" aria-label="关闭">
+          <svg><use href="#close" /></svg>
+        </button>
+      </div>
+      <div class="guide">
+        <h3>真连接</h3>
+        <p>
+          通过每条线路连续访问两次 Google 的 204 测试页，两次都返回 204
+          才算通过。表格显示较短的耗时，悬停可看首次耗时。每条限时 4 秒，最多 64 条并发。
+        </p>
+        <h3>智能优选与全量采样</h3>
+        <p>
+          先测真连接，再对延迟最低的 10 条或全部可用线路并发下载。每条从 CacheFly 请求 1 MiB，限时 5
+          秒，同时最多测 6 条。采样速率包含连接和首包耗时，适合快速比较，不能代表峰值带宽。
+        </p>
+        <h3>选择与隐私</h3>
+        <p>
+          默认测试当前分组，勾选后只测选中项。行尾按钮按当前模式单测。订阅提示条目沿用原列表并标记为提示。测试使用独立的本机端口和临时内核，流量会计入订阅。最近一次完成的结果保存在本机，不含连接凭据。
+        </p>
+      </div>
+    </dialog>
+    <script>
+      /* desk-script */
+      /* script */
+    </script>
+  </body>
+</html>

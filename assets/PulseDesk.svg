@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2=".74" y2="1">
+      <stop stop-color="#143e58"/>
+      <stop offset=".52" stop-color="#0a243e"/>
+      <stop offset="1" stop-color="#05142c"/>
+    </linearGradient>
+    <radialGradient id="glint" cx=".88" cy="0" r=".94">
+      <stop stop-color="#00ebcd" stop-opacity=".31"/>
+      <stop offset="1" stop-color="#009cad" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="edge" x1=".25" y1="0" x2=".7" y2="1">
+      <stop stop-color="#9bfff5" stop-opacity=".55"/>
+      <stop offset=".58" stop-color="#318dab" stop-opacity=".25"/>
+      <stop offset="1" stop-color="#207598" stop-opacity=".5"/>
+    </linearGradient>
+    <linearGradient id="rise" x1="0" y1=".8" x2="1" y2=".15">
+      <stop stop-color="#1ff0c6"/>
+      <stop offset="1" stop-color="#c7fff0"/>
+    </linearGradient>
+    <linearGradient id="fall" x1="0" y1="0" x2=".8" y2="1">
+      <stop stop-color="#c7fff0"/>
+      <stop offset=".48" stop-color="#39f6dc"/>
+      <stop offset="1" stop-color="#00addd"/>
+    </linearGradient>
+    <linearGradient id="tail" x1="0" y1="1" x2=".9" y2=".15">
+      <stop stop-color="#00addd"/>
+      <stop offset=".7" stop-color="#19eed1"/>
+      <stop offset="1" stop-color="#52ffce"/>
+    </linearGradient>
+    <path id="shape" d="M64 2C94 2 106 2 116 12S126 34 126 64 126 106 116 116 94 126 64 126 22 126 12 116 2 94 2 64 2 22 12 12 34 2 64 2Z"/>
+  </defs>
+  <use href="#shape" fill="url(#tile)"/>
+  <use href="#shape" fill="url(#glint)" stroke="url(#edge)" stroke-width="2"/>
+  <g fill="none" stroke-width="12" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M19 70H37L53 31" stroke="url(#rise)"/>
+    <path d="M53 31 72 97" stroke="url(#fall)"/>
+    <path d="M72 97 89 58H107" stroke="url(#tail)"/>
+  </g>
+  <circle cx="106" cy="58" r="10.5" fill="#6dffda"/>
+  <circle cx="106" cy="58" r="5" fill="#efffff"/>
+</svg>
