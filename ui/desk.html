@@ -81,10 +81,21 @@
   <div class="panelHead">
     <div>
       <h2>订阅管理</h2>
-      <p>管理本地副本。更新失败会保留原有节点。</p>
+      <p>可多选订阅，共用节点列表、测速和热备。每次使用一个主节点。</p>
     </div>
     <div class="space"></div>
     <button id="addGroup" class="primary">＋ 添加订阅</button>
+  </div>
+  <div id="subSelect">
+    <label><input type="checkbox" id="allSubs" />全选</label>
+    <span id="subSummary" aria-live="polite"></span>
+    <div class="space"></div>
+    <button id="resetSubs" class="lineBtn" hidden>重置</button>
+    <button id="applySubs" class="primary" disabled>应用选择</button>
+  </div>
+  <div id="warmProgress" hidden>
+    <span id="warmTiming"></span>
+    <span id="reserveCount"></span>
   </div>
   <div id="subCards"></div>
   <div class="tail">

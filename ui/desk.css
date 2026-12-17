@@ -310,6 +310,58 @@ body[data-page="home"] #clear {
   padding: 20px 10px;
   border-bottom: 1px solid var(--line);
 }
+#warmProgress:not([hidden]) {
+  display: flex;
+  gap: 8px 18px;
+  flex-wrap: wrap;
+  align-items: center;
+  padding: 11px 10px;
+  border-bottom: 1px solid var(--line);
+  color: #526c83;
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+}
+#reserveCount {
+  color: var(--accent);
+  margin-left: auto;
+}
+#subSelect,
+#subSelect label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+#subSelect {
+  padding: 12px 10px;
+  background: #f3f9f9;
+  border-bottom: 1px solid #e1eeee;
+  font-size: 13px;
+}
+#subSelect label,
+.card label {
+  cursor: pointer;
+}
+#subSelect label {
+  font-weight: 600;
+  padding-right: 10px;
+  border-right: 1px solid #d5e3e4;
+}
+#subSummary {
+  color: #466077;
+}
+#applySubs:disabled {
+  background: #dce9e7;
+  color: #567873;
+  opacity: 1;
+}
+#subSelect input:focus-visible,
+.card input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.card > input {
+  flex-shrink: 0;
+}
 .card .subNotice {
   display: block;
   margin-top: 5px;
@@ -320,7 +372,7 @@ body[data-page="home"] #clear {
   margin: 3px 0;
   font-size: 16px;
 }
-.card > div:nth-child(2) {
+.card > .subDetails {
   min-width: 0;
   flex: 1;
 }
@@ -757,6 +809,13 @@ body[data-page="home"] .tools {
 }
 .reserve.ready strong {
   color: #037863;
+}
+.node small.subSource {
+  color: #536c83;
+  background: #eef3f8;
+  max-width: 30%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .node small.spareTag {
   background: #e6f1ff;

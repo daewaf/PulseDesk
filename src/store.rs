@@ -49,7 +49,10 @@ pub struct Plan {
 pub struct Store {
     pub origin: PathBuf,
     pub groups: Vec<Group>,
+    // group/selected stay local to the source subscription. Empty means legacy single mode.
     pub group: usize,
+    #[serde(default)]
+    pub enabled: Vec<usize>,
     pub plans: Vec<Plan>,
     pub plan: usize,
     pub dns: V,
@@ -225,6 +228,7 @@ impl Store {
             origin: root.to_owned(),
             groups,
             group,
+            enabled: Vec::new(),
             plans,
             plan,
             dns,
@@ -249,22 +253,103 @@ impl Store {
     pub fn protected(&self) -> bool {
         self.auto && self.smart
     }
+    pub fn enabled_groups(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.groups.len()).filter(|&i| i == self.group || self.enabled.contains(&i))
+    }
+    pub fn set_groups(&mut self, mut ids: Vec<usize>) -> Result<()> {
+        ids.sort_unstable();
+        ids.dedup();
+        ensure!(!ids.is_empty(), "请至少选择一个订阅");
+        for &i in &ids {
+            let g = self.groups.get(i).context("订阅列表已变化，请重新选择")?;
+            ensure!(
+                g.nodes.iter().any(|n| !n.info.note),
+                "所选订阅中有空分组，请先更新或取消勾选"
+            );
+        }
+        if !ids.contains(&self.group) {
+            self.group = ids[0];
+            let g = &mut self.groups[self.group];
+            if g.nodes.get(g.selected).is_none_or(|n| n.info.note) {
+                g.selected = g
+                    .nodes
+                    .iter()
+                    .position(|n| !n.info.note)
+                    .context("订阅没有可用节点")?;
+            }
+        }
+        self.enabled = ids;
+        Ok(())
+    }
+    pub fn remove_group(&mut self, index: usize) -> Result<()> {
+        ensure!(
+            index < self.groups.len() && !self.enabled_groups().any(|i| i == index),
+            "请先取消勾选并应用，再移除订阅"
+        );
+        self.groups.remove(index);
+        if self.group > index {
+            self.group -= 1
+        }
+        for id in &mut self.enabled {
+            if *id > index {
+                *id -= 1
+            }
+        }
+        Ok(())
+    }
+    // Catalog order never depends on which subscription currently supplies the primary.
+    pub fn selected_id(&self) -> usize {
+        self.enabled_groups()
+            .take_while(|&i| i < self.group)
+            .map(|i| self.groups[i].nodes.len())
+            .sum::<usize>()
+            + self.current().selected
+    }
+    pub fn source(&self, mut id: usize) -> Option<(usize, usize)> {
+        for group in self.enabled_groups() {
+            let len = self.groups[group].nodes.len();
+            if id < len {
+                return Some((group, id));
+            }
+            id -= len;
+        }
+        None
+    }
+    pub fn select_node(&mut self, id: usize) -> Result<()> {
+        let (group, local) = self.source(id).context("节点不存在")?;
+        ensure!(
+            !self.groups[group].nodes[local].info.note,
+            "套餐提示不能作为代理节点"
+        );
+        self.group = group;
+        self.groups[group].selected = local;
+        Ok(())
+    }
     pub fn catalog(&self) -> Catalog {
-        let group = self.current();
-        let mut nodes = group.nodes.clone();
+        let mut nodes = Vec::new();
+        let mut skipped = 0;
         let mut hash = DefaultHasher::new();
-        for (id, n) in nodes.iter_mut().enumerate() {
-            n.info.id = id;
-            n.info.active = id == group.selected;
-            n.outbound["tag"] = json!(format!("out-{id}"));
-            n.info.name.hash(&mut hash);
-            n.outbound.to_string().hash(&mut hash);
+        for i in self.enabled_groups() {
+            let group = &self.groups[i];
+            if self.enabled.len() > 1 {
+                group.nodes.len().hash(&mut hash);
+            }
+            skipped += group.skipped;
+            for (local, mut n) in group.nodes.iter().cloned().enumerate() {
+                let id = nodes.len();
+                n.info.id = id;
+                n.info.active = i == self.group && local == group.selected;
+                n.outbound["tag"] = json!(format!("out-{id}"));
+                n.info.name.hash(&mut hash);
+                n.outbound.to_string().hash(&mut hash);
+                nodes.push(n);
+            }
         }
         Catalog {
             root: runtime(),
             nodes,
             key: format!("{:016x}", hash.finish()),
-            skipped: group.skipped,
+            skipped,
         }
     }
     pub fn view(&self) -> V {
@@ -272,11 +357,11 @@ impl Store {
             .groups
             .iter()
             .map(|g| {
-                json!({"name":g.name,"count":g.nodes.len(),"updated":g.updated,
+                json!({"name":g.name,"count":g.nodes.len(),"usable":g.nodes.iter().filter(|n|!n.info.note).count(),"updated":g.updated,
             "interval":g.interval,"canUpdate":!g.url.is_empty(),"skipped":g.skipped,"notice":g.notice})
             })
             .collect();
-        json!({"groups":groups,"group":self.group,"selected":self.current().selected,"plans":self.plans,"plan":self.plan,
+        json!({"groups":groups,"group":self.group,"enabled":self.enabled_groups().collect::<Vec<_>>(),"selected":self.selected_id(),"plans":self.plans,"plan":self.plan,
             "auto":self.auto,"smart":self.smart,"codex":self.guarding(),"stall":self.stall,"port":self.port,"bypass":self.bypass,"dns":self.dns})
     }
 }
@@ -592,6 +677,65 @@ pub async fn update(group: &mut Group, proxy: Option<u16>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn combined_groups_keep_source_and_local_selection() -> Result<()> {
+        let group = |name: &str| {
+            Group {
+            name:name.into(),url:String::new(),agent:String::new(),
+            nodes:parse(&format!("trojan://demo@{name}.example.org:443#A\ntrojan://demo@{name}.example.org:444#B\ntrojan://demo@{name}.example.org:445#剩余流量")).unwrap().nodes,
+            selected:1,skipped:1,notice:String::new(),updated:0,interval:0
+        }
+        };
+        let mut s = Store {
+            origin: PathBuf::new(),
+            groups: vec![group("a"), group("b"), group("c")],
+            group: 2,
+            enabled: vec![],
+            plans: vec![],
+            plan: 0,
+            dns: V::Null,
+            auto: false,
+            smart: false,
+            codex: false,
+            stall: 10,
+            bypass: String::new(),
+            port: 10808,
+            inbound: V::Null,
+        };
+        let mut legacy = serde_json::to_value(&s)?;
+        legacy.as_object_mut().unwrap().remove("enabled");
+        s = serde_json::from_value(legacy)?;
+        assert_eq!(s.catalog().nodes.len(), 3);
+        assert_eq!(s.selected_id(), 1);
+        s.set_groups(vec![2, 0, 2])?;
+        assert_eq!(s.enabled, vec![0, 2]);
+        let cat = s.catalog();
+        assert_eq!((cat.nodes.len(), cat.skipped), (6, 2));
+        assert_eq!(s.selected_id(), 4);
+        assert_eq!(s.view()["selected"], 4);
+        assert_eq!(cat.nodes.iter().filter(|n| n.info.active).count(), 1);
+        for (id, node) in cat.nodes.iter().enumerate() {
+            assert_eq!(node.info.id, id);
+            assert_eq!(node.outbound["tag"], format!("out-{id}"));
+        }
+        assert!(s.set_groups(vec![]).is_err() && s.set_groups(vec![8]).is_err());
+        assert!(s.select_node(2).is_err() && s.select_node(6).is_err());
+        assert!(s.remove_group(0).is_err());
+        s.select_node(0)?;
+        assert_eq!((s.group, s.current().selected), (0, 0));
+        assert_eq!(s.catalog().key, cat.key);
+        s.select_node(4)?;
+        s.remove_group(1)?;
+        assert_eq!((s.group, s.source(4)), (1, Some((1, 1))));
+        s.groups[0].nodes.pop();
+        assert_eq!(s.selected_id(), 3);
+        assert!(s.catalog().nodes[3].info.active);
+        let mut saved: Store = serde_json::from_slice(&serde_json::to_vec(&s)?)?;
+        assert_eq!(saved.view()["enabled"], json!([0, 1]));
+        saved.set_groups(vec![0])?;
+        assert_eq!((saved.selected_id(), saved.catalog().nodes.len()), (0, 2));
+        Ok(())
+    }
     #[test]
     fn mixed_subscription() {
         let vm = json!({"ps":"demo","add":"example.org","port":"443","id":"11111111-1111-1111-1111-111111111111","scy":"auto","aid":0,"net":"ws","tls":"tls","path":"/ws","host":"ws.example.org"});

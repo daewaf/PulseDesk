@@ -9,6 +9,7 @@ mod hot;
 mod network;
 mod platform;
 mod protocol;
+mod quality;
 mod store;
 mod tray;
 #[cfg(test)]
@@ -48,7 +49,12 @@ fn run_cli(mode: String, root: Option<PathBuf>) -> Result<()> {
             Catalog::read(root.as_deref())?
         },
     );
-    let mut ids = (0..cat.nodes.len()).collect::<Vec<_>>();
+    let mut ids = cat
+        .nodes
+        .iter()
+        .filter(|n| !n.info.note)
+        .map(|n| n.info.id)
+        .collect::<Vec<_>>();
     if let Some(s) = option("--ids") {
         ids = s
             .split(',')
@@ -84,6 +90,7 @@ fn run_cli(mode: String, root: Option<PathBuf>) -> Result<()> {
         write_report(std::path::Path::new(&path), &result)?
     }
     if std::env::args().any(|s| s == "--remember") {
+        quality::benchmark(&cat, &result);
         write_report(&cache_file(), &result)?
     }
     result.as_object_mut().unwrap().remove("rows");

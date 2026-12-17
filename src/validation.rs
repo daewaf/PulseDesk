@@ -5,7 +5,7 @@ use anyhow::{ensure, Result};
 async fn real_client() -> Result<()> {
     let mut s = Store::load(None)?;
     let c = s.catalog();
-    let id = s.current().selected;
+    let id = s.selected_id();
     println!(
         "import nodes={} profiles={} selected={} routes={}",
         c.nodes.len(),
@@ -48,12 +48,12 @@ async fn real_client() -> Result<()> {
 async fn subscription_preview() -> Result<()> {
     let s = Store::load(None)?;
     let mut g = s.current().clone();
-    let active = Session::prepare(&s, &s.catalog(), g.selected).await?;
+    let active = Session::prepare(&s, &s.catalog(), s.selected_id()).await?;
     update(&mut g, Some(active.port)).await?;
     let mut updated = s.clone();
     updated.groups[updated.group] = g.clone();
     let cat = updated.catalog();
-    let test = Session::prepare(&updated, &cat, g.selected).await?;
+    let test = Session::prepare(&updated, &cat, updated.selected_id()).await?;
     ensure!(healthy(test.health).await.is_some(), "新订阅节点未通过探测");
     for hy in [false, true] {
         let ids: Vec<_> = cat
@@ -85,7 +85,7 @@ async fn route_probe() -> Result<()> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let s = Store::load(None)?;
     let c = s.catalog();
-    let id = s.current().selected;
+    let id = s.selected_id();
     let private = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let addr = private.local_addr()?;
     let worker = tokio::spawn(async move {

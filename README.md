@@ -2,30 +2,44 @@
 
 # PulseDesk
 
-**节点超时自动无感切换 · 1 主 2 热备 · 专为 Codex 优化**
+**多订阅同时使用 · 1 主 2 热备自动无感切换 · Codex 专项优化**
 
-主节点超时时，PulseDesk 会复查当前线路和热备节点。确认故障后，已通过验证的热备自动接管新连接，本地代理端口保持不变。
+PulseDesk 是一款用 Rust 编写的 Windows 代理客户端。你可以把多个订阅的节点放在同一个列表里测速和选用。主节点超时或断线时，客户端会复验热备，自动为新连接切换出口，本地代理端口保持不变。
 
-**[直接下载 Windows x64 客户端](https://github.com/daewaf/PulseDesk/releases/download/v0.5.0/PulseDesk-0.5.0-Windows-x64.exe)**　·　[下载含使用说明的 ZIP](https://github.com/daewaf/PulseDesk/releases/download/v0.5.0/PulseDesk-0.5.0-Windows-x64.zip)　·　[版本说明与校验值](https://github.com/daewaf/PulseDesk/releases/tag/v0.5.0)
+**[下载 v0.5.2 Windows x64 客户端](https://github.com/daewaf/PulseDesk/releases/download/v0.5.2/PulseDesk-0.5.2-Windows-x64.exe)**　·　[含说明的 ZIP](https://github.com/daewaf/PulseDesk/releases/download/v0.5.2/PulseDesk-0.5.2-Windows-x64.zip)　·　[SHA-256 校验值](https://github.com/daewaf/PulseDesk/releases/download/v0.5.2/SHA256SUMS.txt)　·　[发布说明](https://github.com/daewaf/PulseDesk/releases/tag/v0.5.2)
 
-首次使用需要 Windows x64、WebView2 和你自己的 v2rayN 配置及内核。下载包不含节点、订阅或第三方内核。
+首次使用需要 Windows x64、WebView2 和自己的 v2rayN 7.x 配置、内核及地理数据。下载包不含订阅、节点或第三方内核。升级前请完全退出旧版本。
 
-## 为什么为 Codex 单独做连接检查
+## v0.5.2 亮点
 
-| 场景 | PulseDesk 如何处理 |
+| 功能 | 如何使用 |
 | --- | --- |
-| 节点超时或断线 | 智能无感模式提前启动两个独立热备。检测到异常后复验线路，主内核退出时可直接使用近期验证通过的热备。 |
-| 网页能打开，Codex 却连不上 | 开启 Codex 智能保护后，单独验证 HTTP 和 Responses WebSocket 握手。连续两次完整诊断确认故障，且热备通过复验后切换。 |
-| Codex 正在思考或连接空闲 | 空闲不计时。等待回复静默达到 10 秒时只触发复查，网络正常就继续等待。 |
-| 单条连接持续写不出去 | 持续写入阻塞且无回包达到阈值时复验热备。切换时只让仍阻塞的连接重试，保留其他健康连接。 |
+| **多订阅同时使用** | 在「订阅」中勾选多组，点「应用选择」。可按来源搜索、统一测速、跨订阅切换。各订阅独立更新，选择会自动保存。 |
+| **1 主 2 热备自动无感切换** | 打开「智能无感」。平时由一个主节点转发流量，两个独立热备持续接受检查。优先补齐可用热备，再尝试分散到不同服务器和订阅。 |
+| **Codex 专项优化** | 开启「Codex 智能保护」。新热备必须通过 Codex HTTP 和 Responses WebSocket 握手验证，网页能打开仍不足以判定 Codex 可用。 |
 
-「无感」指无需手动选择新节点或修改代理地址。已有 TCP 会话无法迁移，正在生成的回复仍可能短暂重连。热备不足时界面会显示实际就绪数。
+### 热备怎么选
+
+- 每批最多并行初筛 16 个候选，结合近期连通记录、Codex 验证结果、延迟、稳定性和订阅来源排序。切换订阅后仍能复用相同节点的历史成绩。
+- 最多保留 8 个初筛候选供后续补位。失败节点单独冷却，其他候选可继续验证。只有独立连接验证通过的热备才能接管流量。
+- 「订阅」页显示从本轮筛选开始到第一个热备就绪、两个热备同时就绪的时间。「连接」页显示实时就绪数量。实际耗时取决于节点和网络状态。
+
+### Codex 什么时候切换
+
+| 场景 | 处理方式 |
+| --- | --- |
+| 网页能打开，Codex 却连不上 | 连续两次完整诊断确认连接故障，且热备通过复验后切换。 |
+| Codex 正在思考或连接空闲 | 空闲不计时。等待回复达到静默阈值时仅触发复查，默认阈值为 10 秒。网络正常就继续等待。 |
+| 单条连接持续写入阻塞 | 持续写入阻塞且无回包达到阈值时复验热备。切换时只让仍阻塞的连接重试，保留其他健康连接。 |
+
+「无感」指无需手动选择节点或修改代理地址。已有 TCP 会话无法迁移，正在生成的回复仍可能短暂重连。
 
 ## 快速开始
 
-1. 运行下载的 EXE，或解压 ZIP 后运行 `PulseDesk.exe`。首次导入时可保持 v2rayN 正在运行，或通过下方 `--root` 参数指定它的安装目录。
-2. 确认节点导入后，退出原代理客户端，检查 PulseDesk 右上角的实际端口，再按需开启「系统代理」。
-3. 打开「智能无感」。使用 Codex 时，请先安装并登录 Windows 版 Codex，再打开「Codex 智能保护」。确认「2 / 2 就绪」和「WebSocket 已验证」。仅经过 PulseDesk 的连接受保护。
+1. 直接运行 EXE，或解压 ZIP 后运行 `PulseDesk.exe`。首次导入可保持 v2rayN 正在运行，或通过下方 `--root` 参数指定安装目录。
+2. 在「订阅」中勾选需要的订阅并点「应用选择」。点「单独使用」可切回一个订阅。
+3. 确认节点可用后退出原代理客户端，在「连接」页核对监听端口，按需开启「系统代理」和「智能无感」。
+4. 使用 Codex 时，请先安装并登录 Windows 版 Codex，再打开「Codex 智能保护」。检查「2 / 2 就绪」和「WebSocket 已验证」。只有实际经过 PulseDesk 的连接受保护。
 
 ## 主要功能
 
@@ -35,7 +49,9 @@
 
 ## 支持的订阅
 
-打开「订阅」并添加 HTTPS 链接，支持逐行分享链接和整份 Base64 编码。添加后点「使用」切换分组，再到「测速」选择测试模式。
+打开「订阅」并添加 HTTPS 链接，支持逐行分享链接和整份 Base64 编码。移除正在使用的订阅前，请先取消勾选并应用。只增加订阅且保留当前主节点时，无需重连。
+
+启动图形客户端时可选用 `--all-subscriptions` 启用所有包含节点的订阅，或用 `--system-proxy` 在验证当前节点后接管 Windows 系统代理。两者均需显式指定，订阅选择会在本机保存。
 
 | 协议 | 支持范围 |
 | --- | --- |
@@ -84,9 +100,5 @@ cargo build --locked --release
 常规单元测试不要求真实订阅。已安装本机 Xray 运行环境时，可用 `cargo test --locked --release protocol_loopback -- --ignored` 测试 Trojan、Shadowsocks 和 VMess 双端通信。标有 `#[ignore]` 的联网测试需在隔离环境中按需执行。可使用 `./tests/verify-codex.ps1 -Case stall` 复测长等待和写入阻塞。该脚本需要已有的本机智能无感配置、可用的 Codex CLI 和 Python 3，会临时复制加密配置并发起网络诊断。
 
 Windows 图标已随构建嵌入。只在修改 SVG 原稿后需要安装 Node.js、`playwright-core` 和 Edge，然后执行 `node assets/export-icon.cjs`。
-
-## 使用边界
-
-切换节点后，新连接使用新出口。已有 TCP 连接不能无损迁移，应用可能需要自动重试。若只有某一条回复不再返回，但代理写入和网络检查都正常，客户端会继续等待，避免中断正常思考。
 
 有关本地存储、网络请求和发布检查，参见[安全与隐私说明](SECURITY.md)。

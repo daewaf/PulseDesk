@@ -82,7 +82,7 @@ impl Client {
     ) -> Result<Self> {
         let gateway = Gateway::bind(cfg.port, true).await?;
         let cat = cfg.catalog();
-        let active = Session::prepare(&cfg, &cat, cfg.current().selected).await?;
+        let active = Session::prepare(&cfg, &cat, cfg.selected_id()).await?;
         let active = Arc::new(active);
         gateway.links.enable(cfg.guarding());
         gateway.swap(active.clone());
@@ -253,8 +253,11 @@ impl Client {
         }
         if dead || (generic && self.failures >= 2) || selective || stalled {
             if let Some((id, session, ms)) = self.pool.best(dead) {
-                let old = self.cfg.current().selected;
-                self.cfg.groups[self.cfg.group].selected = id;
+                let old = self.cfg.selected_id();
+                if self.cfg.select_node(id).is_err() {
+                    self.reset_pool();
+                    return;
+                }
                 self.pool.promoted(old, id);
                 let previous = self.active.port;
                 let single = stalled && !dead && !selective;
@@ -282,7 +285,9 @@ impl Client {
                         } else {
                             "主节点连续两轮检测失败"
                         },
-                        self.cfg.current().nodes[id].info.name,
+                        self.cfg.current().nodes[self.cfg.current().selected]
+                            .info
+                            .name,
                         if saved {
                             ""
                         } else {
@@ -309,7 +314,7 @@ impl Client {
                 let cfg = self.cfg.clone();
                 self.restart_due = Instant::now() + Duration::from_secs(10);
                 self.restart = Some(tokio::spawn(async move {
-                    Session::prepare(&cfg, &cfg.catalog(), cfg.current().selected).await
+                    Session::prepare(&cfg, &cfg.catalog(), cfg.selected_id()).await
                 }));
             }
         } else {
@@ -350,7 +355,7 @@ impl Client {
         let session = if reload {
             let cat = cfg.catalog();
             let mut new = self
-                .monitored(Session::prepare(&cfg, &cat, cfg.current().selected))
+                .monitored(Session::prepare(&cfg, &cat, cfg.selected_id()))
                 .await?;
             if verify {
                 ms = self
@@ -358,7 +363,7 @@ impl Client {
                     .await?;
                 // A new subscription can list an offline endpoint first. Keep the
                 // previous route until a server in the requested group is verified.
-                if ms.is_none() && cfg.group != self.cfg.group {
+                if ms.is_none() && !cfg.enabled_groups().any(|i| i == self.cfg.group) {
                     drop(new);
                     let id = self
                         .monitored(async move {
@@ -372,7 +377,7 @@ impl Client {
                             .context("分组首选节点连接失败，暂未找到可用备选，已保留原线路")
                         })
                         .await?;
-                    cfg.groups[cfg.group].selected = id;
+                    cfg.select_node(id)?;
                     let cat = cfg.catalog();
                     new = self.monitored(Session::prepare(&cfg, &cat, id)).await?;
                     ms = self
@@ -386,8 +391,12 @@ impl Client {
             None
         };
         cfg.save()?;
-        let mode_change =
-            self.cfg.auto != cfg.auto || self.cfg.smart != cfg.smart || self.cfg.codex != cfg.codex;
+        // Refresh cached slot IDs and in-flight probes if the pool changes.
+        // Adding a subscription alone need not restart the primary session.
+        let mode_change = self.cfg.auto != cfg.auto
+            || self.cfg.smart != cfg.smart
+            || self.cfg.codex != cfg.codex
+            || (!reload && self.cfg.catalog().key != cfg.catalog().key);
         self.cfg = cfg;
         if reload || mode_change {
             self.reset_pool();
@@ -491,11 +500,10 @@ impl Client {
             }
             "use" => {
                 let id = index()?;
-                ensure!(id < cfg.current().nodes.len(), "节点不存在");
                 if let Some(key) = v["key"].as_str() {
                     ensure!(key == cfg.catalog().key, "分组已变化，请重新选择")
                 }
-                cfg.groups[cfg.group].selected = id;
+                cfg.select_node(id)?;
                 replace = true;
                 verify = true;
                 msg = "已验证并切换线路";
@@ -567,13 +575,21 @@ impl Client {
                 replace = true;
                 msg = "DNS 配置已应用";
             }
-            "group" => {
-                let n = index()?;
-                ensure!(n < cfg.groups.len(), "分组不存在");
-                cfg.group = n;
-                replace = true;
-                verify = true;
-                msg = "已切换订阅分组";
+            "group" | "groups" => {
+                let ids = if action == "group" {
+                    vec![index()?]
+                } else {
+                    serde_json::from_value(v["indices"].clone()).context("请选择要使用的订阅")?
+                };
+                cfg.set_groups(ids)?;
+                replace = cfg.group != self.cfg.group;
+                verify = replace;
+                sub_report = format!(
+                    "已启用 {} 个订阅，共 {} 个节点",
+                    cfg.enabled.len(),
+                    cfg.catalog().nodes.iter().filter(|n| !n.info.note).count()
+                );
+                msg = &sub_report;
             }
             "addSub" | "editSub" | "updateSub" => {
                 let add = action == "addSub";
@@ -639,14 +655,7 @@ impl Client {
             }
             "deleteSub" => {
                 let n = index()?;
-                ensure!(
-                    n < cfg.groups.len() && n != cfg.group,
-                    "请先切换到另一个订阅"
-                );
-                cfg.groups.remove(n);
-                if n < cfg.group {
-                    cfg.group -= 1
-                }
+                cfg.remove_group(n)?;
                 msg = "已移除本地订阅";
             }
             "reimport" => {
@@ -725,12 +734,16 @@ impl Client {
         self.next = Instant::now() + Duration::from_secs(45);
         if let Some(id) = id {
             let mut cfg = self.cfg.clone();
-            cfg.groups[cfg.group].selected = id;
+            if cfg.select_node(id).is_err() {
+                return;
+            }
             if self.commit(cfg, true, true).await.is_ok() {
                 self.next = Instant::now() + Duration::from_secs(30);
                 let msg = format!(
                     "原线路连续失败，已自动切换到 {}",
-                    self.cfg.current().nodes[id].info.name
+                    self.cfg.current().nodes[self.cfg.current().selected]
+                        .info
+                        .name
                 );
                 self.note(&msg, false);
                 return;
@@ -806,6 +819,7 @@ impl Client {
 }
 async fn validate_group(cfg: &Store, g: &Group) -> Result<()> {
     let mut tmp = cfg.clone();
+    tmp.enabled.clear();
     tmp.groups[tmp.group] = g.clone();
     let cat = tmp.catalog();
     for hy in [false, true] {
@@ -883,7 +897,23 @@ impl Service {
                 rt.block_on(async{
                     tokio::select!{
                         _=end=>Ok(()),
-                        res=async{let mut c=Client::start(cfg,sender,emit.clone(),publish).await?;c.run(rx).await;Ok(())}=>res
+                        res=async{
+                            let mut c=Client::start(cfg,sender,emit.clone(),publish).await?;
+                            if std::env::args_os().any(|a|a=="--all-subscriptions"){
+                                let ids: Vec<_>=c.cfg.groups.iter().enumerate()
+                                    .filter(|(_,g)|g.nodes.iter().any(|n|!n.info.note)).map(|(i,_)|i).collect();
+                                if let Err(e)=c.command(json!({"action":"groups","indices":ids})).await{
+                                    c.note(&e.to_string(),true);
+                                }
+                            }
+                            if std::env::args_os().any(|a|a=="--system-proxy"){
+                                if let Err(e)=c.command(json!({"action":"system","value":true})).await{
+                                    c.note(&e.to_string(),true);
+                                }
+                            }
+                            c.run(rx).await;
+                            Ok(())
+                        }=>res
                     }
                 })
             };
@@ -929,6 +959,130 @@ mod tests {
     }
     #[tokio::test(flavor = "multi_thread")]
     #[ignore]
+    async fn multi_subscription_live() -> Result<()> {
+        ensure!(
+            std::env::var_os("PULSEDESK_HOME")
+                .is_some_and(|s| PathBuf::from(s).ends_with("validation-desk")),
+            "请使用隔离目录"
+        );
+        let mut cfg = Store::load(None)?;
+        let groups: Vec<_> = cfg
+            .groups
+            .iter()
+            .enumerate()
+            .filter(|(_, g)| g.nodes.iter().any(|n| !n.info.note))
+            .map(|(i, _)| i)
+            .collect();
+        ensure!(groups.len() > 1);
+        let original = cfg.group;
+        println!(
+            "groups={} records={:?} smart={} guard={}",
+            groups.len(),
+            groups
+                .iter()
+                .map(|&i| cfg.groups[i].nodes.len())
+                .collect::<Vec<_>>(),
+            cfg.protected(),
+            cfg.guarding()
+        );
+        cfg.port = 18934;
+        cfg.smart = false;
+        cfg.auto = false;
+        cfg.codex = false;
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut c = Client::start(cfg, tx, Arc::new(|_| {}), Arc::new(|_, _| {})).await?;
+        let before = c.epoch;
+        c.command(json!({"action":"groups","indices":groups}))
+            .await?;
+        assert_eq!(c.epoch, before);
+        assert_eq!(c.cfg.group, original);
+        ensure!(c
+            .command(json!({"action":"groups","indices":[]}))
+            .await
+            .is_err());
+        let saved = Store::load(None)?;
+        ensure!(saved.enabled == groups && saved.selected_id() == c.cfg.selected_id());
+        let cat = Arc::new(saved.catalog());
+        let ids = cat
+            .nodes
+            .iter()
+            .filter(|n| !n.info.note)
+            .map(|n| n.info.id)
+            .collect();
+        let r = crate::engine::Run {
+            mode: "latency".into(),
+            cat: cat.clone(),
+            ids,
+            emit: Arc::new(|_| {}),
+        }
+        .execute()
+        .await?;
+        println!(
+            "latency tested={} passed={} elapsed={}",
+            r["count"], r["ok"], r["elapsed"]
+        );
+        let mut ok = r["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|row| Some((row["ms"].as_u64()?, row["id"].as_u64()? as usize)))
+            .collect::<Vec<_>>();
+        ok.sort_unstable();
+        for &g in &groups {
+            let count = ok
+                .iter()
+                .filter(|(_, id)| saved.source(*id).unwrap().0 == g)
+                .count();
+            println!("group passes={count}");
+            ensure!(count > 0);
+        }
+        let mut switched = false;
+        for (_, id) in ok
+            .into_iter()
+            .filter(|(_, id)| saved.source(*id).unwrap().0 != original)
+            .take(5)
+        {
+            if c.command(json!({"action":"use","index":id,"key":cat.key}))
+                .await
+                .is_ok()
+            {
+                ensure!(
+                    c.cfg.group != original
+                        && c.cfg.selected_id() == id
+                        && Store::load(None)?.selected_id() == id
+                );
+                switched = true;
+                break;
+            }
+        }
+        ensure!(switched);
+        ensure!(network::healthy(c.gateway.port).await.is_some());
+        println!("cross-subscription switch and HTTPS passed");
+        c.command(json!({"action":"smart","value":true})).await?;
+        drive(&mut c, |c| c.pool.ready().len() == 2).await?;
+        let diverse = c
+            .pool
+            .ready()
+            .iter()
+            .any(|v| c.cfg.source(v.0).unwrap().0 != c.cfg.group);
+        let before = c.epoch;
+        let start = Instant::now();
+        c.active.core.simulate_exit();
+        drive(&mut c, |c| c.epoch != before).await?;
+        let elapsed = start.elapsed().as_millis();
+        ensure!(network::healthy(c.gateway.port).await.is_some() && !c.owned);
+        ensure!(Store::load(None)?.selected_id() == c.cfg.selected_id());
+        println!("standbys=2 diverse={diverse} failover_ms={elapsed} HTTPS=ok");
+        let selected = c.cfg.group;
+        c.command(json!({"action":"groups","indices":[selected]}))
+            .await?;
+        ensure!(
+            c.cfg.catalog().nodes.len() == c.cfg.current().nodes.len() && c.pool.ready().is_empty()
+        );
+        Ok(())
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
     async fn smart_live() -> Result<()> {
         use tokio::{
             io::{AsyncReadExt, AsyncWriteExt},
@@ -956,7 +1110,7 @@ mod tests {
             assert!(Store::load(None)?.protected());
             let full = |c: &Client| c.pool.ready().len() == 2;
             drive(&mut c, full).await?;
-            let initial = c.cfg.current().selected;
+            let initial = c.cfg.selected_id();
             println!(
                 "ready {:?} {:?} primary {}",
                 start.elapsed(),
@@ -997,7 +1151,7 @@ mod tests {
             // Only the test session points to a silent loopback TCP listener.
             let silent = TcpListener::bind(("127.0.0.1", 0)).await?;
             let mut cat = c.cfg.catalog();
-            let id = c.cfg.current().selected;
+            let id = c.cfg.selected_id();
             let n = &mut cat.nodes[id];
             ensure!(!n.hy(), "故障注入需要 Xray 主节点");
             let key = n.xray_server_key();
@@ -1072,8 +1226,9 @@ mod tests {
         );
         let original = Store::load(None)?;
         let mut s = original.clone();
-        let id = s.current().selected;
-        let n = &mut s.groups[s.group].nodes[id];
+        let id = s.selected_id();
+        let local = s.current().selected;
+        let n = &mut s.groups[s.group].nodes[local];
         ensure!(!n.hy(), "此场景需要 Xray 主节点");
         let key = n.xray_server_key();
         n.outbound["settings"][key][0]["address"] = json!("127.0.0.1");
@@ -1104,18 +1259,18 @@ mod tests {
         };
         ensure!(best.is_some(), "no healthy candidate");
         c.candidate(key, best).await;
-        let switched = c.cfg.current().selected;
+        let switched = c.cfg.selected_id();
         println!("enabled: {} -> {} on {}", id, switched, p);
         assert_ne!(switched, id);
         assert_eq!(c.gateway.port, p);
         assert!(network::healthy(p).await.is_some());
         let failed = c.command(json!({"action":"use","index":id})).await;
         assert!(failed.is_err());
-        assert_eq!(c.cfg.current().selected, switched);
+        assert_eq!(c.cfg.selected_id(), switched);
         let mut restore = original.clone();
         restore.auto = false;
         c.commit(restore, true, true).await?;
-        assert_eq!(c.cfg.current().selected, id);
+        assert_eq!(c.cfg.selected_id(), id);
         assert!(network::healthy(p).await.is_some());
         original.save()?;
         Ok(())

@@ -69,7 +69,7 @@ function load() {
 }
 function run(ids) {
   if (!nodes.length || running || loading || busy) return;
-  const keys = ids || (selected.size ? [...selected] : nodes.map((n) => n.id));
+  const keys = (ids || (selected.size ? [...selected] : nodes.map((n) => n.id))).filter((id) => !nodes[id]?.note);
   if (!keys.length) return;
   shownError("");
   running = true;
@@ -190,7 +190,7 @@ function filtered() {
       (!q ||
         (q === "ss"
           ? n.kind === "SS" || n.name.toLowerCase().includes(q)
-          : [n.name, n.kind, parts(n)[0], protocolName(n.kind)].join(" ").toLowerCase().includes(q))) &&
+          : [n.name, n.source, n.kind, parts(n)[0], protocolName(n.kind)].join(" ").toLowerCase().includes(q))) &&
       (f === "all" ||
         (f === "ok" && r?.ms != null) ||
         (f === "speed" && r?.speed != null) ||
@@ -349,7 +349,7 @@ function draw() {
         (running ? "disabled" : "") +
         "></td>" +
         '<td><div class="node" title="' +
-        esc(name) +
+        esc(n.source ? n.source + " · " + name : name) +
         '"><b class="flag ' +
         code.toLowerCase() +
         '">' +
@@ -357,6 +357,7 @@ function draw() {
         "</b><span>" +
         esc(name) +
         "</span>" +
+        (n.source ? '<small class="subSource">' + esc(n.source) + "</small>" : "") +
         (n.active
           ? "<small>当前</small>"
           : n.note
@@ -399,7 +400,7 @@ function draw() {
         '" data-one="' +
         n.id +
         '" ' +
-        (running ? "disabled" : "") +
+        (n.note || running ? "disabled" : "") +
         ">" +
         ico("play") +
         "</button></td></tr>"

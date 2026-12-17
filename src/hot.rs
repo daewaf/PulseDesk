@@ -1,3 +1,4 @@
+mod screen;
 use crate::{
     catalog::{Catalog, Node},
     network::{self, Session},
@@ -5,7 +6,6 @@ use crate::{
 };
 use serde_json::{json, Value as V};
 use std::{
-    collections::HashMap,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -38,7 +38,9 @@ struct Verified {
 struct Slot {
     id: usize,
     ready: Option<Verified>,
-    work: Option<JoinHandle<Option<Verified>>>,
+    began: Instant,
+    upgrade: bool,
+    work: Option<JoinHandle<Check>>,
 }
 impl Drop for Slot {
     fn drop(&mut self) {
@@ -47,13 +49,34 @@ impl Drop for Slot {
         }
     }
 }
-async fn verify(session: Arc<Session>, guard: bool, prior: Option<Instant>) -> Option<Verified> {
+#[derive(Default)]
+struct Check {
+    verified: Option<Verified>,
+    ms: Option<u64>,
+    ws: Option<bool>,
+}
+async fn verify(session: Arc<Session>, guard: bool, prior: Option<Instant>) -> Check {
     let checked = Instant::now();
-    let ms = network::quick(session.health, 2200).await?;
+    let Some(ms) = network::quick(session.health, 2200).await else {
+        return Check::default();
+    };
+    let mut result = Check {
+        ms: Some(ms),
+        ..Default::default()
+    };
     let websocket = if guard {
         let full = prior.is_none_or(|t| t.elapsed() >= crate::codex::TTL);
-        if crate::codex::probe(session.diagnostic, full).await != crate::codex::Verdict::Good {
-            return None;
+        let verdict = crate::codex::probe(session.diagnostic, full).await;
+        if full
+            && matches!(
+                verdict,
+                crate::codex::Verdict::Good | crate::codex::Verdict::Bad
+            )
+        {
+            result.ws = Some(verdict == crate::codex::Verdict::Good);
+        }
+        if verdict != crate::codex::Verdict::Good {
+            return result;
         }
         if full {
             Some(Instant::now())
@@ -63,38 +86,34 @@ async fn verify(session: Arc<Session>, guard: bool, prior: Option<Instant>) -> O
     } else {
         None
     };
-    session.alive().then_some(Verified {
-        session,
-        ms,
-        checked,
-        completed: Instant::now(),
-        websocket,
-    })
+    if session.alive() {
+        result.verified = Some(Verified {
+            session,
+            ms,
+            checked,
+            completed: Instant::now(),
+            websocket,
+        });
+    }
+    result
 }
 #[cfg(test)]
 pub async fn accept_guarded(session: Arc<Session>) -> bool {
-    verify(session, true, None).await.is_some()
+    verify(session, true, None).await.verified.is_some()
 }
 impl Slot {
     fn new(id: usize, cfg: Arc<Store>, cat: Arc<Catalog>) -> Self {
         let work = tokio::spawn(async move {
-            let session = Session::prepare(&cfg, &cat, id).await;
-            #[cfg(test)]
-            if let Err(e) = &session {
-                eprintln!("prepare {id}: {e}");
-            }
-            let checked = verify(Arc::new(session.ok()?), cfg.guarding(), None).await;
-            #[cfg(test)]
-            println!(
-                "candidate {id} {} {:?}",
-                cat.nodes[id].info.kind,
-                checked.as_ref().map(|x| x.ms)
-            );
-            checked
+            let Ok(session) = Session::prepare(&cfg, &cat, id).await else {
+                return Check::default();
+            };
+            verify(Arc::new(session), cfg.guarding(), None).await
         });
         Self {
             id,
             ready: None,
+            began: Instant::now(),
+            upgrade: false,
             work: Some(work),
         }
     }
@@ -137,30 +156,13 @@ fn endpoint(n: &Node) -> (&str, &V) {
         (addr["address"].as_str().unwrap_or(""), &addr["port"])
     }
 }
-fn region(name: &str) -> String {
-    let flag: String = name
-        .chars()
-        .filter(|c| ('\u{1f1e6}'..='\u{1f1ff}').contains(c))
-        .take(2)
-        .collect();
-    if flag.chars().count() == 2 {
-        return flag;
-    }
-    name.split(['|', '｜', '·'])
-        .next()
-        .unwrap_or("")
-        .trim()
-        .trim_end_matches(|c: char| c.is_ascii_digit() || c == '-' || c.is_whitespace())
-        .to_lowercase()
-}
-
 #[derive(Default)]
 pub struct Pool {
     slots: Vec<Slot>,
-    retry: HashMap<usize, Instant>,
-    fill_after: Option<Instant>,
+    plan: Option<screen::Plan>,
+    started: Option<Instant>,
+    ready_ms: [Option<u64>; 2],
     pub incident: Option<Instant>,
-    misses: u8,
 }
 impl Pool {
     #[cfg(test)]
@@ -174,9 +176,11 @@ impl Pool {
         let slots: Vec<_> = self
             .slots
             .iter()
+            .take(2)
             .map(|s| json!({"id":s.id,"ms":s.ready.as_ref().map(|v|v.ms),"codex":s.ready.as_ref().is_some_and(|v|v.websocket.is_some())}))
             .collect();
-        json!({"slots":slots,"checking":self.incident.is_some()})
+        json!({"slots":slots,"checking":self.incident.is_some(),"readyMs":self.ready_ms,
+            "reserve":self.plan.as_ref().map_or(0,|p|p.count()),"screening":self.plan.as_ref().is_some_and(|p|p.pending())})
     }
     pub fn suspect(&mut self) {
         self.incident.get_or_insert_with(Instant::now);
@@ -187,15 +191,12 @@ impl Pool {
     pub fn recover(&mut self) {
         self.incident = None;
     }
-    fn exclude(&mut self, id: usize) {
-        self.retry.insert(id, Instant::now() + COOLDOWN);
-    }
     pub fn promoted(&mut self, old: usize, id: usize) {
         self.slots.retain(|s| s.id != id);
-        self.exclude(old);
-        self.fill_after = None;
+        if let Some(plan) = &mut self.plan {
+            plan.exclude(old);
+        }
         self.incident = None;
-        self.misses = 0;
     }
     pub fn best(&self, local_exit: bool) -> Option<(usize, Arc<Session>, u64)> {
         self.slots
@@ -215,105 +216,96 @@ impl Pool {
             })
             .min_by_key(|v| v.2)
     }
-    fn pick(
-        &self,
-        cat: &Catalog,
-        primary: usize,
-        latencies: &HashMap<usize, u64>,
-    ) -> Option<usize> {
-        let current = &cat.nodes[primary];
-        let zone = region(&current.info.name);
-        let used: Vec<_> = std::iter::once(primary)
-            .chain(self.slots.iter().map(|s| s.id))
-            .map(|id| endpoint(&cat.nodes[id]))
-            .collect();
-        cat.nodes
-            .iter()
-            .enumerate()
-            .filter(|(id, n)| {
-                !n.info.note && !self.retry.contains_key(id) && !used.contains(&endpoint(n))
-            })
-            .min_by_key(|(id, n)| {
-                let host = endpoint(n).0;
-                (
-                    used.iter().any(|(h, _)| *h == host),
-                    !latencies.contains_key(id),
-                    n.info.kind != current.info.kind && !latencies.contains_key(id),
-                    !zone.is_empty() && region(&n.info.name) != zone,
-                    latencies.get(id).copied().unwrap_or(u64::MAX),
-                    n.info.kind != current.info.kind,
-                    *id,
-                )
-            })
-            .map(|(id, _)| id)
-    }
-    fn fill(&mut self, cfg: &Store) {
-        let now = Instant::now();
-        self.retry.retain(|_, until| *until > now);
-        let cat = Arc::new(cfg.catalog());
-        let last: V = std::fs::read(crate::cache_file())
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
-        let mut latencies = HashMap::new();
-        if last["key"] == cat.key {
-            for r in last["rows"].as_array().into_iter().flatten() {
-                if let (Some(id), Some(ms)) = (r["id"].as_u64(), r["ms"].as_u64()) {
-                    latencies.insert(id as usize, ms);
-                }
-            }
-        }
-        let cfg = Arc::new(cfg.clone());
-        while self.slots.len() < 2 {
-            let Some(id) = self.pick(&cat, cfg.current().selected, &latencies) else {
-                self.fill_after =
-                    Some(self.retry.values().copied().min().unwrap_or(now + COOLDOWN));
-                break;
-            };
-            self.slots.push(Slot::new(id, cfg.clone(), cat.clone()));
-        }
-    }
-    // Only collect completed jobs. Warming up a slow node must never hold up a takeover.
+    // Never wait for a core or a network request on the takeover loop.
     pub async fn step(&mut self, cfg: &Store) -> bool {
+        let start = *self.started.get_or_insert_with(Instant::now);
+        let plan = self.plan.get_or_insert_with(|| screen::Plan::new(cfg));
+        let primary = cfg.selected_id();
+        let before = (plan.count(), plan.pending());
+        plan.poll(primary, &self.slots);
         let mut changed = false;
         for i in (0..self.slots.len()).rev() {
             let slot = &mut self.slots[i];
             let dead = slot.ready.as_ref().is_some_and(|v| !v.session.alive());
-            if !dead && slot.work.as_ref().is_some_and(|t| t.is_finished()) {
-                slot.ready = slot.work.take().unwrap().await.ok().flatten();
+            if !dead && slot.work.as_ref().is_some_and(|task| task.is_finished()) {
+                let result = slot.work.take().unwrap().await.unwrap_or_default();
+                plan.observe(slot.id, result.ms, result.ws);
+                slot.ready = result.verified;
                 changed = true;
-                if slot.ready.is_some() {
-                    self.misses = 0;
-                }
             }
             if dead || (slot.ready.is_none() && slot.work.is_none()) {
                 let id = self.slots.remove(i).id;
-                self.exclude(id);
-                self.misses = self.misses.saturating_add(1);
-                let delay = if self.misses <= 4 {
-                    0
-                } else {
-                    (self.misses as u64 - 4).min(8)
-                };
-                self.fill_after = Some(Instant::now() + Duration::from_secs(delay));
+                plan.exclude(id);
                 changed = true;
             } else {
-                slot.refresh(self.incident)
+                slot.refresh(self.incident);
             }
         }
-        if self.slots.len() < 2 && self.fill_after.is_none_or(|t| Instant::now() >= t) {
-            let count = self.slots.len();
-            self.fill(cfg);
-            changed |= count != self.slots.len();
+        // Leave two fully checked sessions. A slow finalist can be overtaken
+        // by one extra candidate, without relaxing the Codex admission test.
+        self.slots.sort_by_key(|s| s.ready.is_none());
+        let n = self
+            .slots
+            .iter()
+            .take_while(|s| s.ready.is_some())
+            .count()
+            .min(2);
+        for milestone in self.ready_ms.iter_mut().take(n) {
+            milestone.get_or_insert_with(|| start.elapsed().as_millis() as u64);
         }
-        changed
+        if n == 2 {
+            if self.slots.len() == 3 && self.slots[2].ready.is_some() && self.incident.is_none() {
+                if let Some(i) = plan.replacement(
+                    primary,
+                    self.slots[0].id,
+                    self.slots[1].id,
+                    self.slots[2].id,
+                ) {
+                    self.slots.swap(i, 2);
+                }
+            }
+            // Never evict a healthy standby for an unverified replacement.
+            if self.slots.len() == 3
+                && (self.slots[2].ready.is_some()
+                    || !self.slots[2].upgrade
+                    || self.incident.is_some())
+            {
+                self.slots.truncate(2);
+            }
+            if self.incident.is_none() {
+                if let Some(id) = plan.upgrade(primary, &self.slots) {
+                    let mut slot = Slot::new(id, plan.cfg.clone(), plan.cat.clone());
+                    slot.upgrade = true;
+                    self.slots.push(slot);
+                }
+            }
+        } else {
+            let hedge = self
+                .slots
+                .iter()
+                .any(|s| s.ready.is_none() && s.began.elapsed() >= Duration::from_millis(1100));
+            let limit = if hedge && self.incident.is_none() {
+                3
+            } else {
+                2
+            };
+            while self.slots.len() < limit {
+                let Some(id) = plan.take(primary, &self.slots) else {
+                    break;
+                };
+                self.slots
+                    .push(Slot::new(id, plan.cfg.clone(), plan.cat.clone()));
+                changed = true;
+            }
+        }
+        plan.replenish(primary, &self.slots);
+        changed || before != (plan.count(), plan.pending())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::Info;
     #[test]
     fn distinguish_servers() {
         let a = crate::protocol::link("trojan", "demo@example.org:443", 0).unwrap();
@@ -340,44 +332,75 @@ mod tests {
         assert!(!fresh(now, now, None, true, now + Duration::from_secs(13)));
     }
     #[test]
-    fn diversity_and_cooldown() {
-        let mut nodes = vec![];
-        for (i, (name, host, port)) in [
-            ("🇸🇬 A", "a", 1),
-            ("🇸🇬 B", "a", 1),
-            ("🇸🇬 C", "a", 2),
-            ("🇯🇵 D", "b", 1),
-            ("🇸🇬 E", "c", 1),
-            ("🇸🇬 note", "d", 1),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            nodes.push(Node {
-                info: Info {
-                    id: i,
-                    name: name.into(),
-                    kind: "REALITY".into(),
-                    note: i == 5,
-                    active: i == 0,
-                },
-                outbound: json!({"settings":{"vnext":[{"address":host,"port":port}]}}),
-            });
-        }
-        let cat = Catalog {
-            root: Default::default(),
-            nodes,
-            skipped: 0,
-            key: String::new(),
-        };
-        let mut pool = Pool::default();
-        let l = HashMap::from([(3, 10), (4, 80)]);
-        assert_eq!(pool.pick(&cat, 0, &l), Some(4));
-        pool.exclude(4);
-        assert_eq!(pool.pick(&cat, 0, &l), Some(3));
-        pool.exclude(3);
-        assert_eq!(pool.pick(&cat, 0, &l), Some(2));
-        pool.exclude(2);
-        assert_eq!(pool.pick(&cat, 0, &l), None);
+    fn empty_pool_never_reports_ready() {
+        let p = Pool::default();
+        assert_eq!(p.view()["readyMs"], json!([null, null]));
+        assert!(p.best(true).is_none());
     }
+}
+
+#[cfg(test)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore]
+async fn guarded_pool_live() -> anyhow::Result<()> {
+    use anyhow::ensure;
+    ensure!(crate::platform::home().ends_with("validation-desk"));
+    let mut cfg = Store::load(None)?;
+    let groups: Vec<_> = cfg
+        .groups
+        .iter()
+        .enumerate()
+        .filter(|(_, g)| g.nodes.iter().any(|n| !n.info.note))
+        .map(|(i, _)| i)
+        .collect();
+    ensure!(groups.len() >= 2);
+    cfg.smart = true;
+    cfg.auto = true;
+    cfg.codex = true;
+    cfg.group = *groups.last().unwrap();
+    for single in [true, false] {
+        cfg.set_groups(if single {
+            vec![cfg.group]
+        } else {
+            groups.clone()
+        })?;
+        let mut pool = Pool::default();
+        let t = Instant::now();
+        while pool.ready().len() < 2 && t.elapsed() < Duration::from_secs(60) {
+            pool.step(&cfg).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        println!(
+            "warm timing single={} ready={} ms={:?} reserve={}",
+            single,
+            pool.ready().len(),
+            pool.ready_ms,
+            pool.plan.as_ref().unwrap().count()
+        );
+        ensure!(pool.ready().len() == 2 && pool.ready_ms[1].is_some());
+        for slot in pool.slots.iter() {
+            ensure!(slot.ready.as_ref().and_then(|r| r.websocket).is_some());
+        }
+        ensure!(pool.best(false).is_none() && pool.best(true).is_some());
+        if !single {
+            let failed = pool.ready()[0].0;
+            pool.ready()[0].1.core.simulate_exit();
+            let t = Instant::now();
+            loop {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                pool.step(&cfg).await;
+                if pool.ready().len() == 2 && pool.slots.iter().all(|s| s.id != failed) {
+                    break;
+                }
+                ensure!(t.elapsed() < Duration::from_secs(45));
+            }
+            ensure!(pool.slots.iter().all(|s| s
+                .ready
+                .as_ref()
+                .and_then(|v| v.websocket)
+                .is_some()));
+            println!("warm refill_ms={}", t.elapsed().as_millis());
+        }
+    }
+    Ok(())
 }

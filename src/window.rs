@@ -173,7 +173,7 @@ pub fn open(root: Option<PathBuf>) -> Result<()> {
                     std::thread::spawn(move || {
                         let mut result = run_worker(
                             Run {
-                                cat: c,
+                                cat: c.clone(),
                                 mode,
                                 ids,
                                 emit,
@@ -181,6 +181,9 @@ pub fn open(root: Option<PathBuf>) -> Result<()> {
                             rx,
                         )
                         .unwrap_or_else(|e| json!({"type":"error","message":e.to_string()}));
+                        if result["type"] == "done" {
+                            crate::quality::benchmark(&c, &result);
+                        }
                         if result["type"] == "done" && write_report(&cache_file(), &result).is_err()
                         {
                             result["unsaved"] = json!(true);

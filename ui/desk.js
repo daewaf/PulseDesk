@@ -11,6 +11,9 @@ let series = [],
   pendingEdit = false,
   changing = "";
 let lastActivity = "";
+let subDraft = null;
+const enabledSubs = () => desk.enabled || [desk.group];
+const selectable = (group) => (group.usable ?? group.count) > 0;
 const page = () => document.body.dataset.page;
 const formatBytes = (n) => {
   let i = 0;
@@ -53,6 +56,7 @@ function deskBusy(state) {
     )
     .forEach((b) => (b.disabled = state || !desk));
   if (!state && !desk) $("load").disabled = false;
+  if (state) document.querySelectorAll("#subscriptions input").forEach((c) => (c.disabled = true));
   if (!state && desk) {
     $("port").disabled = $("savePort").disabled = $("bypass").disabled = desk.system;
     draw();
@@ -74,6 +78,7 @@ function cmd(v) {
     {
       system: "正在切换系统代理…",
       use: "正在验证目标节点…",
+      groups: "正在应用订阅选择…",
       group: "正在验证分组，首选节点不可用时会检查同组备选…",
       updateSub: "正在下载并验证订阅…",
       addSub: "正在添加订阅…",
@@ -165,6 +170,16 @@ function showWarm() {
   const slots = on ? desk.warm?.slots || [] : [];
   const count = slots.filter((s) => s.ms != null).length;
   const checking = desk.warm?.checking;
+  const times = desk.warm?.readyMs || [];
+  const elapsed = (i) => times[i] == null ? "等待中" : (times[i] / 1000).toFixed(2) + " 秒";
+  const summary = "本轮首次就绪 · 第 1 个 " + elapsed(0) + " · 第 2 个 " + elapsed(1);
+  $("warmProgress").hidden = !on;
+  text("warmTiming", summary);
+  $("hotCount").title = summary;
+  text("reserveCount", "热备 " + count + "/2 · 初筛候选 " + (desk.warm?.reserve || 0) + " 个");
+  $("reserveCount").title = guarding
+    ? "初筛通过后还需验证 Codex HTTP 和 WebSocket，验证通过才计入热备。"
+    : "初筛通过后还需验证独立代理连接。";
   $("hotStrip").classList.toggle("degraded", count < 2 || !!checking);
   text("hotCount", checking ? "复核线路" : count + " / 2 就绪");
   for (let i = 0; i < 2; i++) {
@@ -174,7 +189,7 @@ function showWarm() {
     const ready = slot?.ms != null;
     el.classList.toggle("ready", ready);
     el.title = n
-      ? n.name + (guarding && slot.codex ? " · Codex HTTP 和 WebSocket 已验证" : "")
+      ? (n.source ? n.source + " · " : "") + n.name + (guarding && slot.codex ? " · Codex HTTP 和 WebSocket 已验证" : "")
       : "没有其他可用节点时会定时重试";
     const name = n ? parts(n)[1].split(/\s*[|｜]\s*/)[0] : "等待可用节点";
     el.innerHTML =
@@ -183,7 +198,7 @@ function showWarm() {
       "</span><b>" +
       esc(name) +
       "</b><strong>" +
-      (ready ? (guarding && slot.codex ? "✓ " : "") + slot.ms + " ms" : n ? "验证中" : "待补位") +
+      (ready ? (guarding && slot.codex ? "✓ " : "") + slot.ms + " ms" : n ? "验证中" : desk.warm?.screening ? "初筛中" : "待补位") +
       "</strong>";
   }
   document.querySelectorAll("[data-spare]").forEach((el) => {
@@ -288,6 +303,15 @@ function graph() {
 function syncDesk(v) {
   const old = desk;
   desk = v.desk;
+  if (!old || old.groups.length !== desk.groups.length ||
+      String(old.enabled) !== String(desk.enabled) || changing === "reimport") subDraft = null;
+  let offset = 0;
+  for (const index of enabledSubs()) {
+    const group = desk.groups[index];
+    for (let j = 0; j < group.count && offset < nodes.length; j++) {
+      nodes[offset++].source = enabledSubs().length > 1 ? group.name : "";
+    }
+  }
   currentKey = v.key;
   if (seq !== desk.epoch) {
     seq = desk.epoch;
@@ -300,7 +324,9 @@ function syncDesk(v) {
   text("current", parts(n)[1].split(/\s*[|｜]\s*/)[0]);
   $("current").title = n.name;
   text("coreLabel", protocolName(n.kind));
-  text("groupLabel", desk.groups[desk.group].name);
+  text("groupLabel", desk.groups[desk.group].name +
+    (enabledSubs().length > 1 ? " · 已启用 " + enabledSubs().length + " 个订阅" : ""));
+  $("groupLabel").title = enabledSubs().map((i) => desk.groups[i].name).join(" · ");
   stateHealth(desk);
   $("source").innerHTML = "<i></i>127.0.0.1:" + desk.actual;
   $("source").title = "本机 HTTP / SOCKS5 端口";
@@ -344,17 +370,35 @@ function openForm(title, html, save, accept = "保存") {
 function confirmAction(title, explain, action) {
   openForm(title, "<p>" + esc(explain) + "</p>", () => cmd(action), "确认");
 }
+function updateSubSelection() {
+  const boxes = [...document.querySelectorAll("[data-enable-sub]")];
+  const checked = boxes.filter((box) => box.checked).map((box) => +box.dataset.enableSub);
+  const count = desk.groups.filter(selectable).length;
+  const total = checked.reduce((sum, i) => sum + (desk.groups[i].usable ?? desk.groups[i].count), 0);
+  const changed = String(checked) !== String(enabledSubs());
+  subDraft = changed ? checked : null;
+  $("allSubs").checked = count > 0 && checked.length === count;
+  $("allSubs").indeterminate = checked.length > 0 && checked.length < count;
+  $("allSubs").disabled = busy || !count;
+  $("resetSubs").hidden = !changed;
+  $("applySubs").disabled = busy || !changed || !checked.length;
+  text("subSummary", checked.length
+    ? (changed ? "已选 " : "已启用 ") + checked.length + " / " + desk.groups.length + " 个订阅 · " + total + " 个节点"
+    : "请至少选择一个订阅");
+}
 function showSubs() {
   if (!desk) return;
   $("subCards").innerHTML = desk.groups
     .map((s, i) => {
-      const active = i === desk.group;
+      const active = enabledSubs().includes(i);
+      const chosen = (subDraft || enabledSubs()).includes(i) && selectable(s);
       return (
-        '<div class="card"><span class="mark">' +
-        ico("layers") +
-        "</span><div><h3>" +
-        esc(s.name) +
-        (active ? "<small>当前分组</small>" : "") +
+        '<div class="card"><input type="checkbox" id="subPick' + i + '" data-enable-sub="' + i + '" ' +
+        (chosen ? "checked " : "") + (busy || !selectable(s) ? "disabled " : "") + '/>' +
+        '<label class="mark" aria-hidden="true" for="subPick' + i + '">' + ico("layers") +
+        '</label><div class="subDetails"><h3><label for="subPick' + i + '">' +
+        esc(s.name) + "</label>" +
+        (i === desk.group ? "<small>主节点来源</small>" : active ? "<small>已启用</small>" : "") +
         "</h3><p>" +
         s.count +
         " 条记录 · " +
@@ -364,7 +408,8 @@ function showSubs() {
           ? '<span class="subNotice">' + esc(s.notice) + "</span>"
           : s.skipped ? " · 跳过 " + s.skipped + " 条" : "") +
         "</p></div>" +
-        (!active ? '<button class="lineBtn" data-sub="group" data-index="' + i + '">使用</button>' : "") +
+        (selectable(s) && (!active || enabledSubs().length > 1)
+          ? '<button class="lineBtn" data-sub="group" data-index="' + i + '">单独使用</button>' : "") +
         (s.canUpdate
           ? '<button class="lineBtn" data-sub="updateSub" data-index="' + i + '">立即更新</button>'
           : "") +
@@ -373,11 +418,12 @@ function showSubs() {
         '">编辑</button><button class="lineBtn danger" data-sub="deleteSub" data-index="' +
         i +
         '" ' +
-        (active ? 'disabled title="请先切换到其他分组"' : "") +
+        (active ? 'disabled title="请先取消勾选并应用"' : "") +
         ">移除</button></div>"
       );
     })
     .join("");
+  updateSubSelection();
 }
 function editSub(i) {
   const g = desk.groups[i];
@@ -555,6 +601,20 @@ function initDesk() {
     const index = +$("quickPlan").value;
     $("quickPlan").value = desk.plan;
     cmd({ action: "plan", index });
+  };
+  $("allSubs").onchange = (e) => {
+    document.querySelectorAll("[data-enable-sub]").forEach((c) => {
+      if (!c.disabled) c.checked = e.target.checked;
+    });
+    updateSubSelection();
+  };
+  $("subCards").onchange = updateSubSelection;
+  $("resetSubs").onclick = () => {
+    subDraft = null;
+    showSubs();
+  };
+  $("applySubs").onclick = () => {
+    if (subDraft?.length) cmd({ action: "groups", indices: [...subDraft] });
   };
   $("addGroup").onclick = () => editSub(desk.groups.length);
   $("subCards").onclick = (e) => {

@@ -116,7 +116,7 @@ async fn ready(c: &mut Client) -> Result<()> {
     spin(c, |c| c.pool.ready().len() == 2 && c.latency.is_some(), 42).await
 }
 async fn substitute(c: &mut Client, s: &Store, ms: u64) -> Result<()> {
-    let session = Session::prepare(s, &s.catalog(), s.current().selected).await?;
+    let session = Session::prepare(s, &s.catalog(), s.selected_id()).await?;
     c.install(Arc::new(session), Some(ms));
     Ok(())
 }
@@ -151,8 +151,8 @@ async fn start(local: bool) -> Result<Client> {
     println!(
         "ready port={} primary={} group_size={} warm={}",
         c.gateway.port,
-        c.cfg.current().selected,
-        c.cfg.current().nodes.len(),
+        c.cfg.selected_id(),
+        c.cfg.catalog().nodes.len(),
         c.pool.view()
     );
     Ok(c)
@@ -195,8 +195,8 @@ async fn selective(c: &mut Client) -> Result<()> {
     ensure!(run_probe(c, None).await?.pass(), "接管后的 Codex 连接失败");
     println!(
         "codex_only automatic_handoff=true from={} to={} handoff_ms={took} recovered_ms={}",
-        original.current().selected,
-        c.cfg.current().selected,
+        original.selected_id(),
+        c.cfg.selected_id(),
         start.elapsed().as_millis()
     );
     drop(spares);
@@ -217,7 +217,7 @@ async fn selective(c: &mut Client) -> Result<()> {
 }
 async fn exit_during_handshake(c: &mut Client) -> Result<()> {
     ready(c).await?;
-    let primary = c.cfg.current().selected;
+    let primary = c.cfg.selected_id();
     let epoch = c.epoch;
     let spares = c.pool.ready();
     let count = c.gateway.accepted.load(Ordering::Relaxed);
@@ -235,7 +235,7 @@ async fn exit_during_handshake(c: &mut Client) -> Result<()> {
     spin(c, |c| c.epoch != epoch, 8).await?;
     println!(
         "core_exit from={primary} to={} handoff_ms={}",
-        c.cfg.current().selected,
+        c.cfg.selected_id(),
         t.elapsed().as_millis()
     );
     ensure!(
@@ -264,8 +264,9 @@ async fn silent(c: &mut Client) -> Result<()> {
     ready(c).await?;
     let spares = c.pool.ready();
     let mut s = c.cfg.clone();
-    let id = s.current().selected;
-    let n = &mut s.groups[s.group].nodes[id];
+    let id = s.selected_id();
+    let local = s.current().selected;
+    let n = &mut s.groups[s.group].nodes[local];
     ensure!(!n.hy(), "此场景需要 Xray 主节点");
     let hole = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
     let key = n.xray_server_key();
@@ -284,7 +285,7 @@ async fn silent(c: &mut Client) -> Result<()> {
     );
     println!(
         "silent from={id} to={} handoff_ms={}",
-        c.cfg.current().selected,
+        c.cfg.selected_id(),
         t.elapsed().as_millis()
     );
     ensure!(
@@ -365,7 +366,7 @@ async fn playback(c: &mut Client, mode: &'static str) -> Result<()> {
     if trigger.exists() {
         std::fs::remove_file(&trigger)?;
         ensure!(now == c.epoch, "基线主节点变化，本次作废");
-        let from = c.cfg.current().selected;
+        let from = c.cfg.selected_id();
         if mode == "stall" {
             ensure!(
                 c.gateway.links.inspect(c.active.port, c.cfg.stall).active,
@@ -388,7 +389,7 @@ async fn playback(c: &mut Client, mode: &'static str) -> Result<()> {
         }
         println!(
             "fixture mode={mode} from={from} to={} handoff_ms={}",
-            c.cfg.current().selected,
+            c.cfg.selected_id(),
             lost.elapsed().as_millis()
         );
     }
