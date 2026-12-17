@@ -1,6 +1,7 @@
 use crate::{
     catalog::Catalog,
     core::Core,
+    cores,
     engine::SendEvent,
     hot::Pool,
     network::{self, Gateway, Session},
@@ -118,6 +119,7 @@ impl Client {
     }
     fn push(&self) {
         let mut v = self.cfg.view();
+        v["cores"] = json!(cores::label());
         v["warm"] = self.pool.view();
         v["guard"] = self.guard.view();
         v["actual"] = json!(self.gateway.port);
@@ -596,17 +598,7 @@ impl Client {
                 let n = if add { cfg.groups.len() } else { index()? };
                 ensure!(add || n < cfg.groups.len(), "订阅不存在");
                 let mut g = if add {
-                    Group {
-                        name: String::new(),
-                        url: String::new(),
-                        agent: String::new(),
-                        selected: 0,
-                        nodes: vec![],
-                        skipped: 0,
-                        notice: String::new(),
-                        updated: 0,
-                        interval: 0,
-                    }
+                    Group::default()
                 } else {
                     cfg.groups[n].clone()
                 };
@@ -658,9 +650,45 @@ impl Client {
                 cfg.remove_group(n)?;
                 msg = "已移除本地订阅";
             }
+            "updateCores" => {
+                let proxy = if v["direct"] == true {
+                    None
+                } else if v["via"] == "local" {
+                    Some(
+                        platform::local_proxy()
+                            .context("未检测到 Windows 本机 HTTP 代理，请选择当前节点或直连")?,
+                    )
+                } else {
+                    Some(self.gateway.port)
+                };
+                if let Some(next) = self
+                    .monitored(cores::prepare(proxy, true, self.emit.clone()))
+                    .await?
+                {
+                    let mut cat = cfg.catalog();
+                    cat.root = next.path.clone();
+                    self.monitored(validate_catalog(&cat, false)).await?;
+                    let session = self
+                        .monitored(Session::prepare(&cfg, &cat, cfg.selected_id()))
+                        .await?;
+                    let ms = self
+                        .monitored(async { Ok(network::healthy(session.health).await) })
+                        .await?;
+                    ensure!(ms.is_some(), "新内核未通过当前节点连接测试，已保留原内核");
+                    next.activate()?;
+                    self.reset_pool();
+                    self.install(Arc::new(session), ms);
+                    self.push();
+                    self.note("已通过连接测试并启用新内核", false);
+                } else {
+                    self.note("Xray 和 sing-box 均已是最新稳定版", false);
+                }
+                return Ok(());
+            }
             "reimport" => {
                 ensure!(!self.owned, "请先关闭系统代理接管");
-                let mut v = Store::import(&cfg.origin)?;
+                let path = import_path(v["path"].as_str().unwrap_or_default(), &cfg.origin)?;
+                let mut v = Store::import(&path)?;
                 v.auto = cfg.auto;
                 v.smart = cfg.smart;
                 v.codex = cfg.codex;
@@ -821,7 +849,10 @@ async fn validate_group(cfg: &Store, g: &Group) -> Result<()> {
     let mut tmp = cfg.clone();
     tmp.enabled.clear();
     tmp.groups[tmp.group] = g.clone();
-    let cat = tmp.catalog();
+    validate_catalog(&tmp.catalog(), false).await.map(|_| ())
+}
+async fn validate_catalog(cat: &Catalog, probe: bool) -> Result<Option<usize>> {
+    let mut cores = vec![];
     for hy in [false, true] {
         let ids: Vec<_> = cat
             .nodes
@@ -831,12 +862,36 @@ async fn validate_group(cfg: &Store, g: &Group) -> Result<()> {
             .collect();
         if !ids.is_empty() {
             let proto = if hy { "sing-box" } else { "Xray" };
-            let _core = Core::start(&cat, &ids, false).await.with_context(|| {
+            let core = Core::start(cat, &ids, false).await.with_context(|| {
                 format!("{proto} 无法加载订阅，请核对内核版本和节点参数。原配置未变")
             })?;
+            cores.push(core);
         }
     }
-    Ok(())
+    if probe {
+        let mut ports = cores
+            .iter()
+            .flat_map(|c| c.ports.iter().copied())
+            .filter(|&(id, _)| !cat.nodes[id].info.note);
+        let select = async {
+            let mut tests = JoinSet::new();
+            loop {
+                for (id, port) in ports.by_ref().take(12 - tests.len()) {
+                    tests.spawn(async move { network::quick(port, 2300).await.map(|_| id) });
+                }
+                match tests.join_next().await {
+                    Some(Ok(Some(id))) => return Some(id),
+                    None => return None,
+                    _ => (),
+                }
+            }
+        };
+        return Ok(tokio::time::timeout(Duration::from_secs(7), select)
+            .await
+            .ok()
+            .flatten());
+    }
+    Ok(None)
 }
 async fn find_candidate(cat: Arc<Catalog>) -> Option<usize> {
     let last: V = std::fs::read(crate::cache_file())
@@ -877,6 +932,119 @@ async fn find_candidate(cat: Arc<Catalog>) -> Option<usize> {
     }
     None
 }
+fn import_path(raw: &str, old: &std::path::Path) -> Result<PathBuf> {
+    let input = raw.trim().trim_matches('"');
+    let mut dir = if !input.is_empty() {
+        PathBuf::from(input)
+    } else if !old.as_os_str().is_empty() && old.join("guiConfigs/guiNDB.db").is_file() {
+        old.to_owned()
+    } else {
+        crate::catalog::locate().context("请填写 v2rayN 目录或 guiConfigs 文件夹")?
+    };
+    if dir.file_name().is_some_and(|f| {
+        f.eq_ignore_ascii_case("v2rayN.exe") || f.eq_ignore_ascii_case("guiConfigs")
+    }) {
+        dir.pop();
+    }
+    ensure!(
+        dir.join("guiConfigs/guiNDB.db").is_file()
+            && dir.join("guiConfigs/guiNConfig.json").is_file(),
+        "没找到 v2rayN 配置，请检查所选目录是否包含 guiConfigs 配置和数据库"
+    );
+    Ok(dir)
+}
+async fn initial_config(v: &V) -> Result<Store> {
+    let mut cfg = if v["action"] == "firstImport" {
+        let path = import_path(
+            v["path"].as_str().unwrap_or_default(),
+            std::path::Path::new(""),
+        )?;
+        Store::import(&path)?
+    } else {
+        let mut g = Group {
+            name: label(&v["name"])?,
+            url: v["url"].as_str().unwrap_or("").trim().into(),
+            ..Default::default()
+        };
+        store::first(&mut g, v["direct"] == true).await?;
+        let mut c = Store::standalone(g);
+        if let Some(id) = validate_catalog(&c.catalog(), true).await? {
+            c.select_node(id)?;
+        }
+        c
+    };
+    // Check the actual routing and DNS before committing a first profile.
+    let session = Session::prepare(&cfg, &cfg.catalog(), cfg.selected_id()).await?;
+    if v["system"] == true && network::healthy(session.health).await.is_none() {
+        drop(session);
+        if let Ok(Some(id)) = tokio::time::timeout(
+            Duration::from_secs(8),
+            find_candidate(Arc::new(cfg.catalog())),
+        )
+        .await
+        {
+            cfg.select_node(id)?;
+            Session::prepare(&cfg, &cfg.catalog(), id).await?;
+        }
+    }
+    cfg.save()?;
+    Ok(cfg)
+}
+async fn bootstrap(
+    root: Option<&std::path::Path>,
+    rx: &mut UnboundedReceiver<Input>,
+    emit: &SendEvent,
+) -> Result<(Store, bool)> {
+    let setup = |stage: &str, msg: &str| emit(json!({"type":"setup","stage":stage,"message":msg}));
+    let mut direct = false;
+    while !cores::complete() {
+        setup("install", "正在准备首次运行所需的内核…");
+        let install = async {
+            let proxy = if direct {
+                None
+            } else {
+                platform::local_proxy()
+            };
+            if let Some(c) = cores::prepare(proxy, false, emit.clone()).await? {
+                c.activate()?;
+            }
+            ensure!(cores::complete(), "内核文件不完整");
+            Ok::<_, anyhow::Error>(())
+        }
+        .await;
+        if let Err(e) = install {
+            setup("failed", &e.to_string());
+            loop {
+                if let Input::Command(v) = rx.recv().await.context("窗口已关闭")? {
+                    if v["action"] == "retrySetup" || v["action"] == "load" {
+                        direct = v["direct"] == true;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if platform::home().join(store::FILE).is_file() || root.is_some() {
+        return Ok((Store::load(root)?, false));
+    }
+    setup("ready", &cores::label());
+    while let Some(input) = rx.recv().await {
+        let Input::Command(v) = input else { continue };
+        if v["action"] == "load" {
+            setup("ready", &cores::label());
+            continue;
+        }
+        if v["action"] != "firstSub" && v["action"] != "firstImport" {
+            continue;
+        }
+        setup("busy", "正在读取配置并验证节点，请稍候…");
+        match initial_config(&v).await {
+            Ok(cfg) => return Ok((cfg, v["system"] == true)),
+            Err(e) => setup("inputError", &e.to_string()),
+        }
+    }
+    bail!("窗口已关闭")
+}
 pub struct Service {
     pub tx: UnboundedSender<Input>,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
@@ -884,7 +1052,7 @@ pub struct Service {
 }
 impl Service {
     pub fn start(root: Option<PathBuf>, emit: SendEvent, publish: Publish) -> Self {
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let (stop, end) = tokio::sync::oneshot::channel();
         let sender = tx.clone();
         let thread = std::thread::spawn(move || {
@@ -893,11 +1061,11 @@ impl Service {
                     .worker_threads(4)
                     .enable_all()
                     .build()?;
-                let cfg = Store::load(root.as_deref())?;
                 rt.block_on(async{
                     tokio::select!{
                         _=end=>Ok(()),
                         res=async{
+                            let (cfg,request_proxy)=bootstrap(root.as_deref(),&mut rx,&emit).await?;
                             let mut c=Client::start(cfg,sender,emit.clone(),publish).await?;
                             if std::env::args_os().any(|a|a=="--all-subscriptions"){
                                 let ids: Vec<_>=c.cfg.groups.iter().enumerate()
@@ -906,7 +1074,7 @@ impl Service {
                                     c.note(&e.to_string(),true);
                                 }
                             }
-                            if std::env::args_os().any(|a|a=="--system-proxy"){
+                            if request_proxy || std::env::args_os().any(|a|a=="--system-proxy"){
                                 if let Err(e)=c.command(json!({"action":"system","value":true})).await{
                                     c.note(&e.to_string(),true);
                                 }
@@ -944,6 +1112,99 @@ mod codex_test;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn standalone_import_live() -> Result<()> {
+        let home = platform::home();
+        ensure!(
+            home.ends_with("validation-desk")
+                && !home.join(store::FILE).exists()
+                && cores::complete()
+        );
+        let path = std::env::var("PULSEBENCH_V2RAYN")?;
+        let cfg = initial_config(&json!({"action":"firstImport","path":path})).await?;
+        ensure!(!cfg.origin.as_os_str().is_empty() && !cfg.catalog().nodes.is_empty());
+        ensure!(cfg.catalog().root.starts_with(&home));
+        ensure!(Store::load(None)?.catalog().key == cfg.catalog().key);
+        Ok(())
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn upgrade_live() -> Result<()> {
+        let home = platform::home();
+        ensure!(
+            home.ends_with("validation-desk")
+                && cores::complete()
+                && cores::root() == home.join("runtime")
+        );
+        let cfg = Store::load(None)?;
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut c = Client::start(cfg, tx, Arc::new(|_| {}), Arc::new(|_, _| {})).await?;
+        let port = c.gateway.port;
+        let old = cores::root();
+        let epoch = c.epoch;
+        let via = if std::env::var_os("PD_TEST_USE_LOCAL_PROXY").is_some() {
+            "local"
+        } else {
+            "current"
+        };
+        c.command(json!({"action":"updateCores","via":via})).await?;
+        ensure!(
+            cores::complete() && old != cores::root() && old.join("bin/xray/xray.exe").is_file()
+        );
+        ensure!(port == c.gateway.port && c.epoch > epoch && !c.owned);
+        ensure!(network::healthy(port).await.is_some());
+        Ok(())
+    }
+    // Use a fresh, disposable home. Read the subscription from stdin, never argv.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn standalone_live() -> Result<()> {
+        let home = platform::home();
+        ensure!(home.ends_with("validation-desk") && !home.join(store::FILE).exists());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut url = String::new();
+        let bad = initial_config(
+            &json!({"action":"firstSub","name":"Test","url":"http://example.invalid/"}),
+        )
+        .await;
+        ensure!(bad.is_err() && !home.join(store::FILE).exists());
+        std::io::stdin().read_line(&mut url)?;
+        ensure!(!url.trim().is_empty());
+        let emit: SendEvent = Arc::new(|v| {
+            if v["type"] == "setup" {
+                println!("stage {}", v["stage"]);
+                if matches!(v["stage"].as_str(), Some("failed" | "inputError")) {
+                    panic!("setup failed: {}", v["message"]);
+                }
+            }
+        });
+        tx.send(Input::Command(
+            json!({"action":"firstSub","url":url.trim(),"name":"Test"}),
+        ))?;
+        let start = Instant::now();
+        let (cfg, system) = bootstrap(None, &mut rx, &emit).await?;
+        ensure!(!system && cfg.origin.as_os_str().is_empty() && cores::complete());
+        println!(
+            "installed and imported {} rows in {} ms",
+            cfg.current().nodes.len(),
+            start.elapsed().as_millis()
+        );
+        let key = cfg.catalog().key;
+        let mut c = Client::start(cfg, tx, emit.clone(), Arc::new(|_, _| {})).await?;
+        ensure!(!c.owned);
+        let ms = network::healthy(c.gateway.port)
+            .await
+            .context("gateway unavailable")?;
+        println!("gateway verified {ms} ms");
+        let (reloaded, system) = bootstrap(None, &mut rx, &emit).await?;
+        ensure!(!system && reloaded.catalog().key == key);
+        println!("reload passed");
+        c.command(json!({"action":"updateCores"})).await?;
+        ensure!(network::healthy(c.gateway.port).await.is_some());
+        println!("online check passed");
+        Ok(())
+    }
     async fn drive(c: &mut Client, until: impl Fn(&Client) -> bool) -> Result<()> {
         let start = Instant::now();
         while !until(c) {

@@ -192,6 +192,24 @@ fn desired(port: u16, bypass: &str) -> Snapshot {
         None,
     ]
 }
+pub fn local_proxy() -> Option<u16> {
+    let values = Reg::open(INET, false).ok()?.snapshot().ok()?;
+    if values[0] != Some(Entry(REG_DWORD, 1u32.to_le_bytes().to_vec())) {
+        return None;
+    }
+    let raw = &values[1].as_ref()?.1;
+    let s = String::from_utf16(
+        &raw.chunks_exact(2)
+            .map(|p| u16::from_le_bytes([p[0], p[1]]))
+            .collect::<Vec<_>>(),
+    )
+    .ok()?;
+    let address = s
+        .trim_end_matches('\0')
+        .parse::<std::net::SocketAddr>()
+        .ok()?;
+    (address.ip() == std::net::Ipv4Addr::LOCALHOST && address.port() != 0).then_some(address.port())
+}
 pub fn owned() -> bool {
     let Ok(l) = read::<Lease>(RECOVERY) else {
         return false;

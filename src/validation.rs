@@ -151,7 +151,13 @@ async fn protocol_loopback() -> Result<()> {
     ] {
         let guard = std::net::TcpListener::bind(("127.0.0.1", 0))?;
         let port = guard.local_addr()?.port();
-        let config = json!({"log":{"loglevel":"none"},"inbounds":[{"listen":"127.0.0.1","port":port,"protocol":kind,"settings":settings}],"outbounds":[{"protocol":"freedom"}]});
+        // Recent Xray server inbounds deny private destinations by default.
+        // Permit only the local HTTP fixture and its random port for this test.
+        let target = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+        let address = target.local_addr()?;
+        let allow =
+            json!({"action":"allow","ip":["127.0.0.1/32"],"port":address.port(),"network":"tcp"});
+        let config = json!({"log":{"loglevel":"none"},"inbounds":[{"listen":"127.0.0.1","port":port,"protocol":kind,"settings":settings}],"outbounds":[{"protocol":"freedom","settings":{"finalRules":[allow]}}]});
         let _server = Core::spawn(
             &runtime(),
             "bin/xray/xray.exe",
@@ -180,8 +186,6 @@ async fn protocol_loopback() -> Result<()> {
             skipped: 0,
         };
         let client = Core::start(&cat, &[0], false).await?;
-        let target = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
-        let address = target.local_addr()?;
         let worker = tokio::spawn(async move {
             let (mut stream, _) = target.accept().await?;
             let mut request = vec![];

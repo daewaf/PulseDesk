@@ -52,7 +52,7 @@ function deskBusy(state) {
   busy = state;
   document
     .querySelectorAll(
-      "#switches button,#switches select,#stallLimit,#probe,#subscriptions button,#routes button.primary,#settings button,#load,.choose,#go",
+      "#switches button,#switches select,#stallLimit,#probe,#subscriptions button,#routes button.primary,#settings button,#coreVia,#load,.choose,#go",
     )
     .forEach((b) => (b.disabled = state || !desk));
   if (!state && !desk) $("load").disabled = false;
@@ -81,6 +81,7 @@ function cmd(v) {
       groups: "正在应用订阅选择…",
       group: "正在验证分组，首选节点不可用时会检查同组备选…",
       updateSub: "正在下载并验证订阅…",
+      updateCores: "正在检查内核，更新完成前将继续使用当前线路…",
       addSub: "正在添加订阅…",
       check: "正在检查线路…",
     }[v.action] || "正在应用…",
@@ -89,8 +90,40 @@ function cmd(v) {
   );
   post(v);
 }
+let coreProgress = { xray: 0, sing: 0 };
+function setupState(stage, message) {
+  document.body.dataset.page = "setup";
+  const ready = ["ready", "inputError"].includes(stage);
+  $("firstSubmit").disabled = $("firstImport").disabled = !ready;
+  $("retryOptions").hidden = stage !== "failed";
+  $("setupProgress").hidden = ready || stage === "failed";
+  if (stage === "install" || stage === "busy") {
+    coreProgress = { xray: 0, sing: 0 };
+    $("setupProgress").removeAttribute("value");
+  }
+  text("setupMessage", stage === "ready" ? "内核已就绪 · " + message : message);
+  $("setupMessage").classList.toggle("bad", ["failed", "inputError"].includes(stage));
+}
+function coreStatus(v) {
+  const installing = page() === "setup";
+  let msg = v.message;
+  if (["xray", "sing"].includes(v.part)) {
+    coreProgress[v.part] = v.percent;
+    msg = "正在下载　Xray " + coreProgress.xray + "%　·　sing-box " + coreProgress.sing + "%";
+    if (installing) $("setupProgress").value = coreProgress.xray + coreProgress.sing;
+  }
+  const el = installing ? "setupMessage" : "coreMessage";
+  $(el).classList.toggle("bad", !!v.bad);
+  text(el, msg);
+}
 function deskEvent(v) {
   switch (v.type) {
+    case "setup":
+      setupState(v.stage, v.message);
+      return true;
+    case "cores":
+      coreStatus(v);
+      return true;
     case "traffic":
       if (v.epoch !== seq) return true;
       if (series.length >= 60) series.shift();
@@ -121,6 +154,7 @@ function deskEvent(v) {
       deskBusy(false);
       return true;
     case "notice":
+      if (changing === "updateCores") coreStatus(v);
       toast(v.message, v.bad);
       lastActivity = new Date().toLocaleTimeString("zh-CN", { hour12: false }) + "  " + v.message;
       text("activity", lastActivity);
@@ -303,6 +337,7 @@ function graph() {
 function syncDesk(v) {
   const old = desk;
   desk = v.desk;
+  text("coreVersions", desk.cores || "本地内核");
   if (!old || old.groups.length !== desk.groups.length ||
       String(old.enabled) !== String(desk.enabled) || changing === "reimport") subDraft = null;
   let offset = 0;
@@ -575,6 +610,25 @@ function editRule(i) {
   );
 }
 function initDesk() {
+  $("retrySetup").onclick = () => {
+    setupState("install", "正在重试…");
+    post({ action: "retrySetup", direct: $("retryDirect").checked });
+  };
+  $("firstForm").onsubmit = (e) => {
+    e.preventDefault();
+    if ($("firstSubmit").disabled) return;
+    setupState("busy", "正在获取订阅…");
+    post({ action: "firstSub", name: $("firstName").value.trim(), url: $("firstURL").value.trim(),
+      direct: $("firstDirect").checked, system: $("firstSystem").checked });
+  };
+  $("firstImport").onclick = () => {
+    setupState("busy", "正在导入配置…");
+    post({ action: "firstImport", path: $("firstPath").value.trim(), system: $("firstSystem").checked });
+  };
+  $("updateCores").onclick = () => {
+    coreProgress = { xray: 0, sing: 0 };
+    cmd({ action: "updateCores", via: $("coreVia").value, direct: $("coreVia").value === "direct" });
+  };
   $("source").onclick = () => navigate("settings");
   $("nav").onclick = (e) => {
     const b = e.target.closest("button");
@@ -628,9 +682,10 @@ function initDesk() {
     else cmd({ action, index, direct: $("downloadVia").value === "direct" });
   };
   $("reimport").onclick = () =>
-    confirmAction("重新导入", "将用原 v2rayN 的节点、订阅、分流和 DNS 覆盖本地副本，包括后来新增的订阅。", {
-      action: "reimport",
-    });
+    openForm("导入 v2rayN 配置",
+      '<p>将覆盖本地订阅、节点、分流和 DNS，包括后来新增的订阅。原配置文件不会被修改。</p>' +
+      '<label>v2rayN 或 guiConfigs 目录<input id="importPath" placeholder="留空使用上次目录或自动查找" spellcheck="false" /></label>',
+      () => cmd({ action: "reimport", path: $("importPath").value.trim() }), "确认覆盖");
   $("editorForm").onsubmit = (e) => {
     e.preventDefault();
     try {

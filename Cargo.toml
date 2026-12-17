@@ -1,15 +1,17 @@
 [package]
 name = "pulsedesk"
-version = "0.5.2"
+version = "0.6.0"
 edition = "2021"
 rust-version = "1.89"
-description = "Windows desktop proxy client with local v2rayN import"
+description = "Standalone Windows proxy client with optional v2rayN import"
 publish = false
 
 [build-dependencies]
 find-msvc-tools = "0.1"
 
 [dependencies]
+sha2 = "0.10"
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 base64 = "0.22"
 url = "2"
 percent-encoding = "2"

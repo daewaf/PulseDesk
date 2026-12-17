@@ -26,7 +26,7 @@ pub fn now() -> u64 {
         .unwrap_or_default()
         .as_secs()
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Group {
     pub name: String,
     pub url: String,
@@ -68,25 +68,7 @@ pub struct Store {
     pub inbound: V,
 }
 pub fn runtime() -> PathBuf {
-    platform::home().join("runtime")
-}
-fn install(root: &Path) -> Result<()> {
-    for f in [
-        "bin/xray/xray.exe",
-        "bin/sing_box/sing-box.exe",
-        "bin/geoip.dat",
-        "bin/geosite.dat",
-    ] {
-        let dest = runtime().join(f);
-        if dest.exists() {
-            continue;
-        }
-        fs::create_dir_all(dest.parent().unwrap())?;
-        let tmp = dest.with_extension("new");
-        fs::copy(root.join(f), &tmp).with_context(|| format!("无法导入 {f}"))?;
-        fs::rename(tmp, dest)?;
-    }
-    Ok(())
+    crate::cores::root()
 }
 fn safe(s: &str) -> String {
     catalog::label(s.trim(), 0, "\u{0}")
@@ -97,18 +79,46 @@ fn default_stall() -> u64 {
 impl Store {
     pub fn load(root: Option<&Path>) -> Result<Self> {
         if platform::home().join(FILE).exists() {
-            let cfg: Self = platform::read(FILE)?;
-            install(&cfg.origin)?;
-            return Ok(cfg);
+            return platform::read(FILE);
         }
-        let origin = match root {
-            Some(p) => p.to_path_buf(),
-            None => catalog::locate()?,
-        };
-        let cfg = Self::import(&origin)?;
-        install(&origin)?;
+        let cfg = Self::import(root.context("请先启动 PulseDesk，添加订阅或导入配置")?)?;
         cfg.save()?;
         Ok(cfg)
+    }
+    pub fn standalone(group: Group) -> Self {
+        Self {
+            origin: PathBuf::new(),
+            groups: vec![group],
+            group: 0,
+            enabled: vec![],
+            plans: vec![
+                Plan {
+                    name: "局域网直连".into(),
+                    strategy: "AsIs".into(),
+                    rules: vec![
+                        json!({"Enabled":true,"OutboundTag":"direct","Ip":["geoip:private"]}),
+                        json!({"Enabled":true,"OutboundTag":"direct","Domain":["domain:localhost","domain:local"]}),
+                    ],
+                },
+                Plan {
+                    name: "全局代理".into(),
+                    strategy: "AsIs".into(),
+                    rules: vec![],
+                },
+            ],
+            plan: 0,
+            dns: V::Null,
+            auto: false,
+            smart: false,
+            codex: false,
+            stall: default_stall(),
+            bypass: std::iter::once("<local>;localhost;127.*;10.*;192.168.*".to_owned())
+                .chain((16..=31).map(|n| format!("172.{n}.*")))
+                .collect::<Vec<_>>()
+                .join(";"),
+            port: 10808,
+            inbound: json!({}),
+        }
     }
     pub fn import(root: &Path) -> Result<Self> {
         let dir = root.join("guiConfigs");
@@ -589,6 +599,21 @@ pub fn check_url(raw: &str) -> Result<Url> {
     Ok(url)
 }
 pub async fn update(group: &mut Group, proxy: Option<u16>) -> Result<()> {
+    download(group, proxy, "socks5h").await
+}
+pub async fn first(group: &mut Group, direct: bool) -> Result<()> {
+    download(
+        group,
+        if direct {
+            None
+        } else {
+            platform::local_proxy()
+        },
+        "http",
+    )
+    .await
+}
+async fn download(group: &mut Group, proxy: Option<u16>, scheme: &str) -> Result<()> {
     let url = check_url(&group.url)?;
     let mut b = reqwest::Client::builder()
         .no_proxy()
@@ -602,7 +627,7 @@ pub async fn update(group: &mut Group, proxy: Option<u16>) -> Result<()> {
             }
         }));
     if let Some(p) = proxy {
-        b = b.proxy(reqwest::Proxy::all(format!("socks5h://127.0.0.1:{p}"))?);
+        b = b.proxy(reqwest::Proxy::all(format!("{scheme}://127.0.0.1:{p}"))?);
     }
     let ua = if group.agent.is_empty() {
         "v2rayN/7.10.4"

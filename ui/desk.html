@@ -1,3 +1,32 @@
+<section id="setup" class="panel">
+  <div class="startCard">
+    <div class="startHead">
+      <small>PulseDesk &nbsp; / &nbsp; 首次设置</small>
+      <h2>连接你的第一条线路</h2>
+      <div id="setupMessage" role="status" aria-live="polite"></div>
+      <progress id="setupProgress" max="200"></progress>
+    </div>
+    <div class="startBody">
+      <div id="retryOptions" hidden>
+        <label class="checkOption"><input type="checkbox" id="retryDirect" />绕过本机代理直接下载</label>
+        <button class="lineBtn" id="retrySetup">重新准备内核</button>
+      </div>
+      <form id="firstForm" autocomplete="off">
+        <label>订阅名称<input id="firstName" maxlength="56" required value="我的订阅" /></label>
+        <label>订阅地址<input type="password" id="firstURL" placeholder="粘贴 HTTPS 订阅链接" autocomplete="new-password" spellcheck="false" required /></label>
+        <label class="checkOption"><input type="checkbox" id="firstDirect" />直接获取订阅，绕过本机代理</label>
+        <button class="primary" id="firstSubmit" disabled>添加订阅并优选节点</button>
+      </form>
+      <details>
+        <summary>已有 v2rayN 配置？从本机导入</summary>
+        <label>配置目录（可选）<input id="firstPath" placeholder="输入安装目录或 guiConfigs 路径，留空自动查找" spellcheck="false" /></label>
+        <button class="lineBtn" id="firstImport" disabled>导入 v2rayN 配置</button>
+      </details>
+      <label class="checkOption"><input type="checkbox" id="firstSystem" />连接验证成功后开启 Windows 系统代理</label>
+      <p>订阅与节点凭据使用 Windows 当前账户加密保存。可在设置中更新内核。</p>
+    </div>
+  </div>
+</section>
 <section id="overview">
   <div class="connection">
     <div class="liveHead">
@@ -105,7 +134,7 @@
       <option value="direct">直接连接</option>
     </select>
     <div class="space"></div>
-    <button class="lineBtn" id="reimport">从 v2rayN 重新导入</button>
+    <button class="lineBtn" id="reimport">导入 v2rayN 配置</button>
   </div>
 </section>
 <section id="routes" class="panel">
@@ -140,6 +169,19 @@
       <h2>客户端设置</h2>
       <p>本地代理仅监听 127.0.0.1，支持 HTTP 与 SOCKS5。</p>
     </div>
+  </div>
+  <div class="corePanel">
+    <div>
+      <strong>代理内核</strong>
+      <span id="coreVersions"></span>
+      <p id="coreMessage" role="status">从官方 GitHub Releases 获取稳定版。校验和试连通过后启用。</p>
+    </div>
+    <select id="coreVia" aria-label="内核更新下载方式">
+      <option value="current">通过当前节点</option>
+      <option value="local">Windows 本机代理</option>
+      <option value="direct">直连下载</option>
+    </select>
+    <button id="updateCores" class="lineBtn">检查并更新内核</button>
   </div>
   <div class="settingGrid">
     <div>

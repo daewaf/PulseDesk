@@ -2,18 +2,20 @@
 
 # PulseDesk
 
-**多订阅同时使用 · 1 主 2 热备自动无感切换 · Codex 专项优化**
+**独立运行 · 多订阅同时使用 · 1 主 2 热备自动无感切换 · Codex 专项优化**
 
 PulseDesk 是一款用 Rust 编写的 Windows 代理客户端。你可以把多个订阅的节点放在同一个列表里测速和选用。主节点超时或断线时，客户端会复验热备，自动为新连接切换出口，本地代理端口保持不变。
 
-**[下载 v0.5.2 Windows x64 客户端](https://github.com/daewaf/PulseDesk/releases/download/v0.5.2/PulseDesk-0.5.2-Windows-x64.exe)**　·　[含说明的 ZIP](https://github.com/daewaf/PulseDesk/releases/download/v0.5.2/PulseDesk-0.5.2-Windows-x64.zip)　·　[SHA-256 校验值](https://github.com/daewaf/PulseDesk/releases/download/v0.5.2/SHA256SUMS.txt)　·　[发布说明](https://github.com/daewaf/PulseDesk/releases/tag/v0.5.2)
+**[下载 v0.6.0 Windows x64 客户端](https://github.com/daewaf/PulseDesk/releases/download/v0.6.0/PulseDesk-0.6.0-Windows-x64.exe)**　·　[含说明的 ZIP](https://github.com/daewaf/PulseDesk/releases/download/v0.6.0/PulseDesk-0.6.0-Windows-x64.zip)　·　[SHA-256 校验值](https://github.com/daewaf/PulseDesk/releases/download/v0.6.0/SHA256SUMS.txt)　·　[发布说明](https://github.com/daewaf/PulseDesk/releases/tag/v0.6.0)
 
-首次使用需要 Windows x64、WebView2 和自己的 v2rayN 7.x 配置、内核及地理数据。下载包不含订阅、节点或第三方内核。升级前请完全退出旧版本。
+**无需安装 v2rayN。** 运行环境为 Windows x64 和 WebView2 Runtime。首次打开会自动下载约 50 MB 的官方内核和地理数据。准备一个自己的 HTTPS 订阅即可开始。发布包不附带订阅、节点或第三方内核。
 
-## v0.5.2 亮点
+## v0.6.0 亮点
 
 | 功能 | 如何使用 |
 | --- | --- |
+| **独立启动** | 首次运行自动准备 Xray 和 sing-box。粘贴订阅后，客户端并发探测节点并优选可用线路。 |
+| **在线更新内核** | 打开「设置 → 检查并更新内核」。新版本通过校验、自检和当前节点试连后生效。 |
 | **多订阅同时使用** | 在「订阅」中勾选多组，点「应用选择」。可按来源搜索、统一测速、跨订阅切换。各订阅独立更新，选择会自动保存。 |
 | **1 主 2 热备自动无感切换** | 打开「智能无感」。平时由一个主节点转发流量，两个独立热备持续接受检查。优先补齐可用热备，再尝试分散到不同服务器和订阅。 |
 | **Codex 专项优化** | 开启「Codex 智能保护」。新热备必须通过 Codex HTTP 和 Responses WebSocket 握手验证，网页能打开仍不足以判定 Codex 可用。 |
@@ -36,10 +38,18 @@ PulseDesk 是一款用 Rust 编写的 Windows 代理客户端。你可以把多�
 
 ## 快速开始
 
-1. 直接运行 EXE，或解压 ZIP 后运行 `PulseDesk.exe`。首次导入可保持 v2rayN 正在运行，或通过下方 `--root` 参数指定安装目录。
-2. 在「订阅」中勾选需要的订阅并点「应用选择」。点「单独使用」可切回一个订阅。
-3. 确认节点可用后退出原代理客户端，在「连接」页核对监听端口，按需开启「系统代理」和「智能无感」。
-4. 使用 Codex 时，请先安装并登录 Windows 版 Codex，再打开「Codex 智能保护」。检查「2 / 2 就绪」和「WebSocket 已验证」。只有实际经过 PulseDesk 的连接受保护。
+1. 运行 EXE，或解压 ZIP 后启动 `PulseDesk.exe`。升级前请先完全退出旧版。已有配置和完整内核会继续使用。
+2. 首次使用时等待内核就绪，填写订阅名称并粘贴 HTTPS 地址，点击「添加订阅并优选节点」。也可以展开「已有 v2rayN 配置」导入。
+3. 在「订阅」中勾选需要的订阅并点「应用选择」。点「单独使用」可切回一个订阅。
+4. 确认节点可用后退出原代理客户端，在「连接」页核对监听端口，按需开启「系统代理」和「智能无感」。
+5. 使用 Codex 时，请先安装并登录 Windows 版 Codex，再打开「Codex 智能保护」。检查「2 / 2 就绪」和「WebSocket 已验证」。只有实际经过 PulseDesk 的连接受保护。
+
+## 内核下载与更新
+
+- 首次安装使用 [版本清单](assets/cores.lock) 中固定的 [Xray v26.11.9](https://github.com/XTLS/Xray-core/releases/tag/v26.11.9) 和 [sing-box v1.14.9](https://github.com/SagerNet/sing-box/releases/tag/v1.14.9)。内核和地理数据安装在 `%LOCALAPPDATA%\PulseDesk\runtime`，文件齐全时启动无需联网检查版本。
+- 如果 Windows 已设置本机 HTTP 代理，首次下载会尝试使用它。下载失败可切换直连后重试。若无法访问 GitHub，可在能联网的设备上从上述官方页面下载 `Xray-windows-64.zip` 和 `sing-box-1.14.9-windows-amd64.zip`，原样放进 `%LOCALAPPDATA%\PulseDesk\downloads`，再点「重新准备内核」。本地文件同样要通过大小与 SHA-256 校验。
+- 在「设置」中查看版本并手动检查更新。默认走当前节点，也可选择「Windows 本机代理」或「直连下载」。下载和自检时当前线路继续工作。新内核独立安装，试连失败时保留旧版本。GitHub 限流时可能暂时无法确认最新版本。
+- 在「订阅」页可以再次导入 v2rayN。确认后将覆盖 PulseDesk 本地订阅、节点、分流和 DNS，请先检查是否有需要保留的配置。
 
 ## 主要功能
 
@@ -69,16 +79,18 @@ PulseDesk 使用 Rust、Tao、Wry 和 WebView2 构建。编译需要 Windows x64
 
 ```powershell
 .\build.ps1
-.\PulseDesk.exe --root "C:\Apps\v2rayN"
+.\PulseDesk.exe
 ```
 
-将示例路径改为可信的 v2rayN 安装目录。首次启动也可以自动识别正在运行的 v2rayN。程序只读导入 `guiConfigs` 中的配置和数据库，从 `bin` 复制所需内核及地理数据到本机运行目录。仓库不分发这些第三方文件，不提供订阅、节点或账号。
+可选迁移方式为首次运行时指定 `PulseDesk.exe --root "C:\Apps\v2rayN"`。程序只读导入 `guiConfigs` 中的配置和数据库。无需复制 v2rayN 的 `bin` 文件夹。
 
 支持从 v2rayN 7.x 导入上表中的协议。导入后配置独立保存，不会与 v2rayN 双向同步。暂未支持 TUN、PAC 和完整的 Clash 配置导入。
 
 如果要接管 Windows 用户代理，请先退出原代理客户端，在「连接」页确认实际端口和节点状态，再开启「系统代理」。正常关闭时程序会尝试恢复原设置。仅使用本地代理时可保持开关关闭。
 
 ## 命令行测速
+
+请先在图形界面完成内核安装和订阅添加或配置导入。
 
 ```powershell
 .\PulseDesk.exe --mode latency --out .\latency.json | Out-String

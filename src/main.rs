@@ -3,6 +3,7 @@ mod catalog;
 mod codex;
 mod control;
 mod core;
+mod cores;
 mod engine;
 mod flows;
 mod hot;
@@ -42,13 +43,14 @@ fn write_report(file: &std::path::Path, report: &Value) -> Result<()> {
     Ok(())
 }
 fn run_cli(mode: String, root: Option<PathBuf>) -> Result<()> {
-    let cat = Arc::new(
-        if root.is_none() && platform::home().join(store::FILE).is_file() {
-            store::Store::load(None)?.catalog()
-        } else {
-            Catalog::read(root.as_deref())?
-        },
-    );
+    anyhow::ensure!(cores::complete(), "请先打开 PulseDesk 图形界面完成内核安装");
+    let cat = Arc::new(if root.is_none() {
+        store::Store::load(None)?.catalog()
+    } else {
+        let mut cat = Catalog::read(root.as_deref())?;
+        cat.root = store::runtime();
+        cat
+    });
     let mut ids = cat
         .nodes
         .iter()

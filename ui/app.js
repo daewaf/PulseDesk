@@ -62,7 +62,7 @@ function load() {
   nodes = [];
   clearState();
   shownError("");
-  say("正在读取", "获取 v2rayN 当前分组");
+  say("正在读取", "正在加载本地配置");
   text("source", "读取中");
   draw();
   post({ action: "load" });
@@ -106,6 +106,10 @@ window.receive = (v) => {
   if (deskEvent(v)) return;
   switch (v.type) {
     case "catalog":
+      if (page() === "setup") {
+        $("firstURL").value = $("firstPath").value = "";
+        document.body.dataset.page = "home";
+      }
       loading = false;
       const same = currentKey === v.key && nodes.length > 0;
       nodes = v.items;
@@ -153,6 +157,10 @@ window.receive = (v) => {
       draw();
       return;
     case "error":
+      if (page() === "setup") {
+        setupState("failed", v.message);
+        $("retrySetup").onclick = load;
+      }
       loading = false;
       running = false;
       inFlight.clear();
@@ -410,7 +418,7 @@ function draw() {
   $("empty").hidden = !!list.length;
   text(
     "empty",
-    loading ? "正在读取当前分组…" : nodes.length ? "暂无匹配的节点" : "打开 v2rayN 后点击右上角刷新",
+    loading ? "正在读取当前分组…" : nodes.length ? "暂无匹配的节点" : "请添加订阅或刷新列表",
   );
 }
 $("go").onclick = () => {
