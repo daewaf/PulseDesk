@@ -345,17 +345,40 @@ impl Client {
             }
         }
     }
-    async fn commit(&mut self, cfg: Store, reload: bool, verify: bool) -> Result<()> {
+    async fn commit(&mut self, mut cfg: Store, reload: bool, verify: bool) -> Result<()> {
         let mut ms = None;
         let session = if reload {
             let cat = cfg.catalog();
-            let new = self
+            let mut new = self
                 .monitored(Session::prepare(&cfg, &cat, cfg.current().selected))
                 .await?;
             if verify {
                 ms = self
                     .monitored(async { Ok(network::healthy(new.health).await) })
                     .await?;
+                // A new subscription can list an offline endpoint first. Keep the
+                // previous route until a server in the requested group is verified.
+                if ms.is_none() && cfg.group != self.cfg.group {
+                    drop(new);
+                    let id = self
+                        .monitored(async move {
+                            tokio::time::timeout(
+                                Duration::from_secs(12),
+                                find_candidate(Arc::new(cat)),
+                            )
+                            .await
+                            .ok()
+                            .flatten()
+                            .context("分组首选节点连接失败，暂未找到可用备选，已保留原线路")
+                        })
+                        .await?;
+                    cfg.groups[cfg.group].selected = id;
+                    let cat = cfg.catalog();
+                    new = self.monitored(Session::prepare(&cfg, &cat, id)).await?;
+                    ms = self
+                        .monitored(async { Ok(network::healthy(new.health).await) })
+                        .await?;
+                }
                 ensure!(ms.is_some(), "目标节点未通过真连接测试，已保留原线路");
             }
             Some(new)
@@ -389,6 +412,7 @@ impl Client {
         let mut replace = false;
         let mut verify = false;
         let mut msg = "已保存";
+        let sub_report;
         match action {
             "load" => {
                 self.push();
@@ -563,6 +587,7 @@ impl Client {
                         selected: 0,
                         nodes: vec![],
                         skipped: 0,
+                        notice: String::new(),
                         updated: 0,
                         interval: 0,
                     }
@@ -594,7 +619,17 @@ impl Client {
                     self.monitored(validate_group(&cfg, &g)).await?;
                     replace = n == cfg.group;
                     verify = replace;
-                    msg = "订阅更新成功，已验证节点配置";
+                    sub_report = format!(
+                        "已加载 {} 个节点，{} 条套餐提示{}",
+                        g.nodes.iter().filter(|n| !n.info.note).count(),
+                        g.nodes.iter().filter(|n| n.info.note).count(),
+                        if g.notice.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" · {}", g.notice)
+                        }
+                    );
+                    msg = &sub_report;
                 }
                 if add {
                     cfg.groups.push(g)
@@ -781,7 +816,10 @@ async fn validate_group(cfg: &Store, g: &Group) -> Result<()> {
             .map(|n| n.info.id)
             .collect();
         if !ids.is_empty() {
-            let _core = Core::start(&cat, &ids, false).await?;
+            let proto = if hy { "sing-box" } else { "Xray" };
+            let _core = Core::start(&cat, &ids, false).await.with_context(|| {
+                format!("{proto} 无法加载订阅，请核对内核版本和节点参数。原配置未变")
+            })?;
         }
     }
     Ok(())
@@ -961,9 +999,10 @@ mod tests {
             let mut cat = c.cfg.catalog();
             let id = c.cfg.current().selected;
             let n = &mut cat.nodes[id];
-            ensure!(!n.hy(), "故障注入需要 VLESS 主节点");
-            n.outbound["settings"]["vnext"][0]["address"] = json!("127.0.0.1");
-            n.outbound["settings"]["vnext"][0]["port"] = json!(silent.local_addr()?.port());
+            ensure!(!n.hy(), "故障注入需要 Xray 主节点");
+            let key = n.xray_server_key();
+            n.outbound["settings"][key][0]["address"] = json!("127.0.0.1");
+            n.outbound["settings"][key][0]["port"] = json!(silent.local_addr()?.port());
             c.install(
                 Arc::new(Session::prepare(&c.cfg, &cat, id).await?),
                 Some(100),
@@ -1034,9 +1073,11 @@ mod tests {
         let original = Store::load(None)?;
         let mut s = original.clone();
         let id = s.current().selected;
-        let g = s.group;
-        s.groups[g].nodes[id].outbound["settings"]["vnext"][0]["address"] = json!("127.0.0.1");
-        s.groups[g].nodes[id].outbound["settings"]["vnext"][0]["port"] = json!(1);
+        let n = &mut s.groups[s.group].nodes[id];
+        ensure!(!n.hy(), "此场景需要 Xray 主节点");
+        let key = n.xray_server_key();
+        n.outbound["settings"][key][0]["address"] = json!("127.0.0.1");
+        n.outbound["settings"][key][0]["port"] = json!(1);
         s.auto = false;
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let mut c = Client::start(s, tx, Arc::new(|_| {}), Arc::new(|_, _| {})).await?;

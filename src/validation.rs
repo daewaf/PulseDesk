@@ -66,12 +66,12 @@ async fn subscription_preview() -> Result<()> {
             let _core = crate::core::Core::start(&cat, &ids, false).await?;
         }
     }
-    println!(
-        "protocol counts {}/{}/{}",
-        g.nodes.iter().filter(|n| n.info.kind == "REALITY").count(),
-        g.nodes.iter().filter(|n| n.info.kind == "WS").count(),
-        g.nodes.iter().filter(|n| n.hy()).count()
-    );
+    for kind in ["REALITY", "WS", "HY2", "Trojan", "SS", "VMess"] {
+        println!(
+            "{kind}: {}",
+            g.nodes.iter().filter(|n| n.info.kind == kind).count()
+        );
+    }
     println!(
         "in-memory update: {} imported {} skipped",
         g.nodes.len(),
@@ -123,5 +123,86 @@ async fn route_probe() -> Result<()> {
         .is_err());
     assert_eq!(test.totals().await?, (0, 0));
     println!("priority block rule verified");
+    Ok(())
+}
+
+// Requires the locally installed Xray runtime. Both ends and the HTTP target
+// listen on loopback, with no system proxy changes or external connections.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn protocol_loopback() -> Result<()> {
+    use crate::{catalog::Catalog, core::Core, protocol};
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use serde_json::json;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let uuid = "11111111-1111-1111-1111-111111111111";
+    for (scheme, kind, settings) in [
+        (
+            "ss",
+            "shadowsocks",
+            json!({"method":"aes-256-gcm","password":"fixture-only","network":"tcp"}),
+        ),
+        ("vmess", "vmess", json!({"clients":[{"id":uuid}]})),
+        (
+            "trojan",
+            "trojan",
+            json!({"clients":[{"password":"fixture-only"}]}),
+        ),
+    ] {
+        let guard = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+        let port = guard.local_addr()?.port();
+        let config = json!({"log":{"loglevel":"none"},"inbounds":[{"listen":"127.0.0.1","port":port,"protocol":kind,"settings":settings}],"outbounds":[{"protocol":"freedom"}]});
+        let _server = Core::spawn(
+            &runtime(),
+            "bin/xray/xray.exe",
+            &["run", "-format", "json", "-c", "stdin:"],
+            vec![(0, port)],
+            vec![guard],
+            config,
+            false,
+        )
+        .await?;
+        let raw = match scheme {
+            "ss" => format!(
+                "{}@127.0.0.1:{port}",
+                STANDARD.encode("aes-256-gcm:fixture-only")
+            ),
+            "vmess" => STANDARD.encode(
+                json!({"add":"127.0.0.1","port":port,"id":uuid,"aid":"0","net":"tcp"}).to_string(),
+            ),
+            _ => format!("fixture-only@127.0.0.1:{port}?security=none"),
+        };
+        let node = protocol::link(scheme, &raw, 0).map_err(anyhow::Error::msg)?;
+        let cat = Catalog {
+            nodes: vec![node],
+            root: runtime(),
+            key: String::new(),
+            skipped: 0,
+        };
+        let client = Core::start(&cat, &[0], false).await?;
+        let target = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+        let address = target.local_addr()?;
+        let worker = tokio::spawn(async move {
+            let (mut stream, _) = target.accept().await?;
+            let mut request = vec![];
+            while request.len() < 4096 && !request.ends_with(b"\r\n\r\n") {
+                request.push(stream.read_u8().await?);
+            }
+            ensure!(request.starts_with(b"GET /check HTTP/1.1"));
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK")
+                .await?;
+            Ok::<_, anyhow::Error>(())
+        });
+        let response = crate::engine::client(client.ports[0].1)
+            .map_err(anyhow::Error::msg)?
+            .get(format!("http://{address}/check"))
+            .timeout(std::time::Duration::from_secs(5))
+            .send()
+            .await?;
+        ensure!(response.text().await? == "OK");
+        worker.await??;
+        println!("{kind} loopback passed");
+    }
     Ok(())
 }

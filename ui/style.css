@@ -624,6 +624,18 @@ input:indeterminate:before {
   color: #7c51a8;
   background: #f5eefc;
 }
+.type.Trojan {
+  color: #9d4a20;
+  background: #fff2e5;
+}
+.type.VMess {
+  color: #455eb6;
+  background: #eef0ff;
+}
+.type.SS {
+  color: #087668;
+  background: #e4f8f3;
+}
 .type.HY2 {
   color: #266d9e;
   background: #edf7fc;

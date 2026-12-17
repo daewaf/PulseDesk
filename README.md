@@ -6,7 +6,7 @@
 
 主节点超时时，PulseDesk 会复查当前线路和热备节点。确认故障后，已通过验证的热备自动接管新连接，本地代理端口保持不变。
 
-**[直接下载 Windows x64 客户端](https://github.com/daewaf/PulseDesk/releases/download/v0.4.2/PulseDesk-0.4.2-Windows-x64.exe)**　·　[下载含使用说明的 ZIP](https://github.com/daewaf/PulseDesk/releases/download/v0.4.2/PulseDesk-0.4.2-Windows-x64.zip)　·　[版本说明与校验值](https://github.com/daewaf/PulseDesk/releases/tag/v0.4.2)
+**[直接下载 Windows x64 客户端](https://github.com/daewaf/PulseDesk/releases/download/v0.5.0/PulseDesk-0.5.0-Windows-x64.exe)**　·　[下载含使用说明的 ZIP](https://github.com/daewaf/PulseDesk/releases/download/v0.5.0/PulseDesk-0.5.0-Windows-x64.zip)　·　[版本说明与校验值](https://github.com/daewaf/PulseDesk/releases/tag/v0.5.0)
 
 首次使用需要 Windows x64、WebView2 和你自己的 v2rayN 配置及内核。下载包不含节点、订阅或第三方内核。
 
@@ -30,8 +30,22 @@
 ## 主要功能
 
 - **节点与测速**　切换节点，批量测试连接延迟，按延迟筛选后测速或全量测速。
-- **订阅与分流**　管理 HTTPS 订阅、分流规则、DNS 和 Windows 用户代理。
+- **订阅与分流**　管理 HTTPS 订阅、分流规则、DNS 和 Windows 用户代理。切换分组时首选节点连接失败，会尝试组内其他线路，验证通过后再切换。
 - **流量监控**　显示当前出口的上下行速率、累计流量及最近 60 秒曲线。
+
+## 支持的订阅
+
+打开「订阅」并添加 HTTPS 链接，支持逐行分享链接和整份 Base64 编码。添加后点「使用」切换分组，再到「测速」选择测试模式。
+
+| 协议 | 支持范围 |
+| --- | --- |
+| Trojan | 默认使用 TLS，支持 TCP、WebSocket、gRPC 和 HTTPUpgrade |
+| Shadowsocks（SS） | SIP002、旧式 Base64 链接、常用 AEAD 和 SS2022。暂不加载外部插件 |
+| VMess | Base64 JSON 和 UUID 分享链接，使用 AEAD（alterId 为 0），支持 TCP、WebSocket、gRPC 和 HTTPUpgrade |
+| VLESS | TCP + REALITY、WebSocket + TLS |
+| Hysteria2 | 支持 hy2 和 hysteria2 链接 |
+
+部分链接无法解析时，订阅卡片会列出跳过数量和主要原因。对于返回网页、Clash YAML、JSON、无效凭据或限流的订阅源，请根据提示更换订阅格式、核对地址或稍后重试。订阅导入保留证书校验，要求忽略证书错误的节点可能无法连接。
 
 ## 从源码运行
 
@@ -44,7 +58,7 @@ PulseDesk 使用 Rust、Tao、Wry 和 WebView2 构建。编译需要 Windows x64
 
 将示例路径改为可信的 v2rayN 安装目录。首次启动也可以自动识别正在运行的 v2rayN。程序只读导入 `guiConfigs` 中的配置和数据库，从 `bin` 复制所需内核及地理数据到本机运行目录。仓库不分发这些第三方文件，不提供订阅、节点或账号。
 
-本版针对 v2rayN 7.x 的 VLESS TCP + REALITY、VLESS WS + TLS 和 Hysteria2。导入后配置独立保存，不会与 v2rayN 双向同步。暂未支持 TUN、PAC 和完整的 Clash 配置导入。
+支持从 v2rayN 7.x 导入上表中的协议。导入后配置独立保存，不会与 v2rayN 双向同步。暂未支持 TUN、PAC 和完整的 Clash 配置导入。
 
 如果要接管 Windows 用户代理，请先退出原代理客户端，在「连接」页确认实际端口和节点状态，再开启「系统代理」。正常关闭时程序会尝试恢复原设置。仅使用本地代理时可保持开关关闭。
 
@@ -67,7 +81,7 @@ cargo test --locked --release
 cargo build --locked --release
 ```
 
-常规单元测试不要求真实订阅。标有 `#[ignore]` 的联网测试需在隔离环境中按需执行。可使用 `./tests/verify-codex.ps1 -Case stall` 复测长等待和写入阻塞。该脚本需要已有的本机智能无感配置、可用的 Codex CLI 和 Python 3，会临时复制加密配置并发起网络诊断。
+常规单元测试不要求真实订阅。已安装本机 Xray 运行环境时，可用 `cargo test --locked --release protocol_loopback -- --ignored` 测试 Trojan、Shadowsocks 和 VMess 双端通信。标有 `#[ignore]` 的联网测试需在隔离环境中按需执行。可使用 `./tests/verify-codex.ps1 -Case stall` 复测长等待和写入阻塞。该脚本需要已有的本机智能无感配置、可用的 Codex CLI 和 Python 3，会临时复制加密配置并发起网络诊断。
 
 Windows 图标已随构建嵌入。只在修改 SVG 原稿后需要安装 Node.js、`playwright-core` 和 Edge，然后执行 `node assets/export-icon.cjs`。
 

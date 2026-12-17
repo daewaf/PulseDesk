@@ -266,9 +266,10 @@ async fn silent(c: &mut Client) -> Result<()> {
     let mut s = c.cfg.clone();
     let id = s.current().selected;
     let n = &mut s.groups[s.group].nodes[id];
-    ensure!(!n.hy(), "此场景需要 VLESS");
+    ensure!(!n.hy(), "此场景需要 Xray 主节点");
     let hole = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
-    let target = &mut n.outbound["settings"]["vnext"][0];
+    let key = n.xray_server_key();
+    let target = &mut n.outbound["settings"][key][0];
     target["address"] = json!("127.0.0.1");
     target["port"] = json!(hole.local_addr()?.port());
     substitute(c, &s, c.latency.unwrap_or(400)).await?;

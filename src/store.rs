@@ -3,8 +3,9 @@ use crate::{
     platform,
 };
 use anyhow::{bail, ensure, Context, Result};
+#[cfg(test)]
 use base64::{
-    engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD},
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
     Engine,
 };
 use rusqlite::{Connection, OpenFlags};
@@ -33,6 +34,8 @@ pub struct Group {
     pub nodes: Vec<Node>,
     pub selected: usize,
     pub skipped: usize,
+    #[serde(default)]
+    pub notice: String,
     pub updated: u64,
     pub interval: u64,
 }
@@ -142,6 +145,7 @@ impl Store {
                 nodes,
                 selected: current,
                 skipped,
+                notice: String::new(),
                 updated: 0,
                 interval: 0,
             });
@@ -156,6 +160,7 @@ impl Store {
                 nodes: c.nodes,
                 selected,
                 skipped: c.skipped,
+                notice: String::new(),
                 updated: 0,
                 interval: 0,
             });
@@ -268,7 +273,7 @@ impl Store {
             .iter()
             .map(|g| {
                 json!({"name":g.name,"count":g.nodes.len(),"updated":g.updated,
-            "interval":g.interval,"canUpdate":!g.url.is_empty(),"skipped":g.skipped})
+            "interval":g.interval,"canUpdate":!g.url.is_empty(),"skipped":g.skipped,"notice":g.notice})
             })
             .collect();
         json!({"groups":groups,"group":self.group,"selected":self.current().selected,"plans":self.plans,"plan":self.plan,
@@ -295,9 +300,7 @@ fn parse_link(line: &str, id: usize) -> Option<Node> {
     }
     let title = decode(u.fragment().unwrap_or(""));
     let name = catalog::label(&title, id, &user);
-    let note = ["套餐到期", "剩余流量", "到期时间", "距离下次重置"]
-        .iter()
-        .any(|s| name.starts_with(s));
+    let note = catalog::is_note(&name);
     let sni = if q("sni").is_empty() {
         if q("host").is_empty() {
             host
@@ -311,7 +314,7 @@ fn parse_link(line: &str, id: usize) -> Option<Node> {
     let alpn: Vec<_> = q("alpn").split(',').filter(|s| !s.is_empty()).collect();
     let (kind, outbound) = match u.scheme() {
         "vless" => {
-            if user.len() != 36 || user.chars().filter(|c| c.is_ascii_hexdigit()).count() != 32 {
+            if !crate::protocol::uuid(&user) {
                 return None;
             }
             let (kind, mut stream) = match (q("type"), q("security")) {
@@ -370,44 +373,133 @@ fn parse_link(line: &str, id: usize) -> Option<Node> {
         outbound,
     })
 }
-fn parse(body: &str) -> Result<(Vec<Node>, usize)> {
-    let raw = body.trim_start_matches('\u{feff}').trim();
+struct Feed {
+    nodes: Vec<Node>,
+    skipped: usize,
+    notice: String,
+}
+fn parse(body: &str) -> Result<Feed> {
+    let raw = body.trim().trim_start_matches('\u{feff}').trim();
+    ensure!(!raw.is_empty(), "订阅返回空内容，请检查套餐是否有效");
     let decoded;
-    let lines = if raw.contains("://") {
-        raw
-    } else {
-        let flat: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
-        decoded = [STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD]
-            .iter()
-            .find_map(|e| e.decode(&flat).ok())
-            .and_then(|b| String::from_utf8(b).ok())
-            .context("订阅需要 Base64 或逐行节点链接")?;
-        decoded.as_str()
-    };
-    let mut nodes = vec![];
-    let mut skipped = 0;
-    for line in lines.lines().map(str::trim).filter(|s| !s.is_empty()) {
-        if let Some(n) = parse_link(line, nodes.len()) {
-            nodes.push(n)
+    let lines =
+        if raw.contains("://") || raw.starts_with(['<', '{', '[']) || raw.contains("proxies:") {
+            raw
         } else {
-            skipped += 1;
+            let flat: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
+            decoded = crate::protocol::decode64(&flat)
+                .context("订阅内容无法解码。请确认链接有效，选择 Base64 或逐行分享链接")?;
+            decoded.trim_start_matches('\u{feff}').trim()
+        };
+    if lines.starts_with('<') {
+        bail!("订阅返回网页，请检查登录状态、订阅地址或网站验证")
+    }
+    if lines.starts_with(['{', '[']) {
+        bail!("订阅返回 JSON，请检查套餐或选择通用分享链接格式")
+    }
+    if lines
+        .lines()
+        .any(|l| l.trim_start().starts_with("proxies:"))
+    {
+        bail!("当前是 Clash YAML，请在服务商页面选择通用或 v2rayN 订阅")
+    }
+    let mut nodes = vec![];
+    let mut reasons = std::collections::BTreeMap::<&'static str, usize>::new();
+    let mut tls_flags = 0;
+    for line in lines
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.starts_with('#'))
+    {
+        let (scheme, raw) = line.split_once("://").unwrap_or(("", ""));
+        let scheme = scheme.to_ascii_lowercase();
+        let n = match scheme.as_str() {
+            "trojan" | "ss" | "vmess" => crate::protocol::link(&scheme, raw, nodes.len()),
+            "vless" => parse_link(line, nodes.len()).ok_or("VLESS 参数无效或传输不支持"),
+            "hy2" | "hysteria2" => parse_link(line, nodes.len()).ok_or("Hysteria2 参数无效"),
+            "ssr" => Err("不支持 SSR"),
+            "tuic" => Err("不支持 TUIC"),
+            "anytls" => Err("不支持 AnyTLS"),
+            "hysteria" => Err("不支持 Hysteria 1"),
+            "" => Err("格式不正确"),
+            _ => Err("其他未支持的协议"),
+        };
+        match n {
+            Ok(n) => {
+                if matches!(
+                    scheme.as_str(),
+                    "trojan" | "vmess" | "vless" | "hysteria2" | "hy2"
+                ) && raw.split_once('?').is_some_and(|(_, q)| {
+                    url::form_urlencoded::parse(q.split('#').next().unwrap_or("").as_bytes()).any(
+                        |(k, v)| {
+                            matches!(
+                                k.to_ascii_lowercase().as_str(),
+                                "allowinsecure" | "insecure" | "skip-cert-verify"
+                            ) && matches!(v.as_ref(), "1" | "true")
+                        },
+                    )
+                }) {
+                    tls_flags += 1;
+                }
+                nodes.push(n);
+            }
+            Err(reason) => *reasons.entry(reason).or_default() += 1,
         }
-        ensure!(nodes.len() <= 512, "单个订阅超过 512 条");
+        ensure!(
+            nodes.len() <= 512,
+            "识别到超过 512 条节点，请在订阅端分组后重试"
+        );
+    }
+    let skipped = reasons.values().sum();
+    let mut counts: Vec<_> = reasons.into_iter().collect();
+    counts.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    let mut notice = counts
+        .iter()
+        .take(3)
+        .map(|(k, n)| format!("{k} × {n}"))
+        .collect::<Vec<_>>()
+        .join("，");
+    if counts.len() > 3 {
+        notice.push_str(" 等")
+    }
+    if nodes.is_empty() {
+        if notice.is_empty() {
+            bail!("订阅中没有节点，请检查订阅地址和套餐状态")
+        }
+        bail!("没有可导入节点（跳过 {skipped} 条）。{notice}。请检查链接格式或选择其他订阅类型")
     }
     ensure!(
         nodes.iter().any(|n| !n.info.note),
-        "未识别到可用协议，原订阅已保留"
+        "订阅只有流量或到期提示，请检查套餐是否有效"
     );
-    Ok((nodes, skipped))
+    if skipped > 0 {
+        notice = format!("已跳过 {skipped} 条：{notice}")
+    }
+    if tls_flags > 0 {
+        if !notice.is_empty() {
+            notice.push_str(" · ")
+        }
+        notice.push_str(&format!("{tls_flags} 条请求跳过证书校验，已保留校验"));
+    }
+    Ok(Feed {
+        nodes,
+        skipped,
+        notice,
+    })
 }
 pub fn check_url(raw: &str) -> Result<Url> {
+    ensure!(!raw.trim().is_empty(), "请填写 HTTPS 订阅链接");
+    ensure!(
+        !raw.chars().any(char::is_whitespace),
+        "订阅链接中包含空格或换行，请只粘贴一条完整链接"
+    );
     let url = Url::parse(raw).map_err(|_| anyhow::anyhow!("订阅链接格式错误"))?;
     ensure!(
         url.scheme() == "https"
             && url.host().is_some()
             && url.username().is_empty()
             && url.password().is_none(),
-        "请使用 HTTPS 订阅链接"
+        "请使用不含用户名和密码的 HTTPS 订阅链接"
     );
     Ok(url)
 }
@@ -415,6 +507,7 @@ pub async fn update(group: &mut Group, proxy: Option<u16>) -> Result<()> {
     let url = check_url(&group.url)?;
     let mut b = reqwest::Client::builder()
         .no_proxy()
+        .referer(false)
         .timeout(Duration::from_secs(22))
         .redirect(reqwest::redirect::Policy::custom(|a| {
             if a.previous().len() < 4 && a.url().scheme() == "https" {
@@ -452,7 +545,16 @@ pub async fn update(group: &mut Group, proxy: Option<u16>) -> Result<()> {
         }
     };
     if !res.status().is_success() {
-        bail!("订阅源返回 HTTP {}", res.status().as_u16())
+        let status = res.status().as_u16();
+        let advice = match status {
+            401 | 403 => "访问被拒绝，请核对订阅凭据、套餐或更新方式",
+            404 | 410 => "链接不存在或已失效，请重新获取订阅链接",
+            429 => "请求过于频繁，请稍后再试",
+            500..=599 => "订阅服务异常，请稍后再试",
+            300..=399 => "重定向过多或目标非 HTTPS，请检查订阅链接",
+            _ => "请检查订阅链接和套餐状态",
+        };
+        bail!("订阅源返回 HTTP {status}，{advice}")
     }
     let mut bytes = vec![];
     while let Some(chunk) = res
@@ -466,7 +568,11 @@ pub async fn update(group: &mut Group, proxy: Option<u16>) -> Result<()> {
         );
         bytes.extend_from_slice(&chunk);
     }
-    let (nodes, skipped) = parse(std::str::from_utf8(&bytes).context("订阅编码无效")?)?;
+    let Feed {
+        nodes,
+        skipped,
+        notice,
+    } = parse(std::str::from_utf8(&bytes).context("订阅编码无效")?)?;
     let old = group.nodes.get(group.selected);
     let selected = nodes
         .iter()
@@ -479,12 +585,103 @@ pub async fn update(group: &mut Group, proxy: Option<u16>) -> Result<()> {
     group.nodes = nodes;
     group.selected = selected;
     group.skipped = skipped;
+    group.notice = notice;
     group.updated = now();
     Ok(())
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mixed_subscription() {
+        let vm = json!({"ps":"demo","add":"example.org","port":"443","id":"11111111-1111-1111-1111-111111111111","scy":"auto","aid":0,"net":"ws","tls":"tls","path":"/ws","host":"ws.example.org"});
+        let body = format!("trojan://test%40demo%3Axyz@example.org:8443?peer=example.com&sni=t.example.org&allowInsecure=1&alpn=h2,http%2F1.1#Test%20TLS\nss://{}@[::1]:7890/#demo\nvmess://{}\nssr://omitted\ntuic://omitted",URL_SAFE_NO_PAD.encode("aes-128-gcm:demo:pw"),STANDARD.encode(vm.to_string()));
+        for input in [
+            body.clone(),
+            STANDARD.encode(&body),
+            URL_SAFE_NO_PAD.encode(&body),
+        ] {
+            let Feed {
+                nodes,
+                skipped,
+                notice,
+            } = parse(&input).unwrap();
+            assert_eq!((nodes.len(), skipped), (3, 2));
+            assert!(
+                notice.contains("SSR") && notice.contains("TUIC") && notice.contains("保留校验")
+            );
+            let t = &nodes[0].outbound;
+            assert_eq!(nodes[0].info.name, "Test TLS");
+            assert_eq!(t["settings"]["servers"][0]["password"], "test@demo:xyz");
+            assert_eq!(t["streamSettings"]["security"], "tls");
+            let tls = &t["streamSettings"]["tlsSettings"];
+            assert_eq!(tls["serverName"], "t.example.org");
+            assert_eq!(tls["allowInsecure"], false);
+            assert_eq!(tls["alpn"], json!(["h2", "http/1.1"]));
+            let ss = &nodes[1].outbound["settings"]["servers"][0];
+            assert_eq!(ss["address"], "::1");
+            assert_eq!(ss["password"], "demo:pw");
+            let vm = &nodes[2].outbound;
+            assert_eq!(vm["tag"], "out-2");
+            assert_eq!(vm["settings"]["vnext"][0]["port"], 443);
+            assert_eq!(vm["streamSettings"]["wsSettings"]["path"], "/ws");
+            assert_eq!(
+                vm["streamSettings"]["tlsSettings"]["serverName"],
+                "ws.example.org"
+            );
+        }
+    }
+    #[test]
+    fn ss_formats_and_vmess_uri() {
+        for ss in [
+            STANDARD.encode("aes-256-gcm:a@b:c@example.org:8080"),
+            format!("{}@example.org:8080", STANDARD.encode("aes-256-gcm:a@b:c")),
+            "aes-256-gcm:a%40b%3Ac@example.org:8080".into(),
+        ] {
+            let feed = parse(&format!("ss://{ss}#demo")).unwrap();
+            assert_eq!(
+                feed.nodes[0].outbound["settings"]["servers"][0]["password"],
+                "a@b:c"
+            );
+        }
+        let key = STANDARD.encode([1; 16]);
+        let feed=parse(&format!("ss://2022-blake3-aes-128-gcm:{key}@example.org:8080\nvmess://11111111-1111-1111-1111-111111111111@example.org:443?type=grpc&security=tls&serviceName=demo&mode=multi")).unwrap();
+        assert_eq!(
+            feed.nodes[0].outbound["settings"]["servers"][0]["method"],
+            "2022-blake3-aes-128-gcm"
+        );
+        let grpc = &feed.nodes[1].outbound["streamSettings"]["grpcSettings"];
+        assert_eq!(grpc["serviceName"], "demo");
+        assert_eq!(grpc["multiMode"], true);
+    }
+    #[test]
+    fn subscription_faults_keep_credentials_private() {
+        for (body, hint) in [
+            ("<html>private-example</html>", "网页"),
+            ("proxies:\n - private-example", "YAML"),
+            ("{\"message\":\"private-example\"}", "JSON"),
+            ("garbage:private-example", "解码"),
+            (
+                "ss://aes-128-gcm:private-example@example.org:80?plugin=x",
+                "外部插件",
+            ),
+            (
+                "ss://2022-blake3-aes-128-gcm:private-example@example.org:80",
+                "密钥",
+            ),
+            ("vmess://private-example", "VMess"),
+            (
+                "trojan://private-example@example.org:443?type=unknown",
+                "传输",
+            ),
+            ("trojan://private-example@example.org:443#剩余流量", "套餐"),
+            ("tuic://private-example\ntuic://private-example", "TUIC × 2"),
+        ] {
+            let msg = parse(body).err().unwrap().to_string();
+            assert!(msg.contains(hint), "{msg}");
+            assert!(!msg.contains("private-example") && !msg.contains("example.org"));
+        }
+    }
     #[test]
     fn links() {
         let input="hy2://secret@example.org:443?mport=3000-4000#SG\nvless://11111111-1111-1111-1111-111111111111@example.org:443?security=tls&type=ws&path=%2Ftest#US\nbad";
@@ -493,7 +690,11 @@ mod tests {
             STANDARD.encode(input),
             URL_SAFE_NO_PAD.encode(input),
         ] {
-            let (v, n) = parse(&s).unwrap();
+            let Feed {
+                nodes: v,
+                skipped: n,
+                ..
+            } = parse(&s).unwrap();
             assert_eq!((v.len(), n), (2, 1));
             assert_eq!(v[0].outbound["server_ports"][0], "3000:4000");
             assert_eq!(

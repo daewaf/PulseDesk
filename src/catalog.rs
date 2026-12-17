@@ -32,6 +32,13 @@ pub struct Info {
     pub note: bool,
 }
 impl Node {
+    pub fn xray_server_key(&self) -> &'static str {
+        if self.outbound["settings"]["servers"].is_array() {
+            "servers"
+        } else {
+            "vnext"
+        }
+    }
     pub fn hy(&self) -> bool {
         self.info.kind == "HY2"
     }
@@ -75,6 +82,22 @@ impl Catalog {
             let s = |key: &str| field(row, key);
             let ty: i64 = row.get("ConfigType")?;
             let port: i64 = row.get("Port")?;
+            if matches!(ty, 1 | 3 | 6) {
+                match u16::try_from(port)
+                    .ok()
+                    .and_then(|p| crate::protocol::from_db(ty, nodes.len(), p, s).ok())
+                {
+                    Some(mut n) => {
+                        n.info.active = s("IndexId") == current;
+                        s("IndexId").hash(&mut hash);
+                        n.info.name.hash(&mut hash);
+                        n.outbound.to_string().hash(&mut hash);
+                        nodes.push(n);
+                    }
+                    None => skipped += 1,
+                }
+                continue;
+            }
             let net = s("Network");
             let sec = s("StreamSecurity");
             let kind = match (ty, net.as_str(), sec.as_str()) {
@@ -94,9 +117,7 @@ impl Catalog {
             }
             let id = nodes.len();
             let name = label(&s("Remarks"), id, &auth);
-            let note = ["剩余流量", "套餐到期", "到期时间", "距离下次重置"]
-                .iter()
-                .any(|t| name.starts_with(t));
+            let note = is_note(&name);
             let info = Info {
                 id,
                 name,
@@ -198,6 +219,18 @@ fn split(s: &str) -> Vec<String> {
         .map(str::to_string)
         .collect()
 }
+pub fn is_note(name: &str) -> bool {
+    [
+        "剩余流量",
+        "套餐到期",
+        "到期时间",
+        "距离下次重置",
+        "流量重置",
+        "下次重置",
+    ]
+    .iter()
+    .any(|t| name.starts_with(t))
+}
 pub fn label(s: &str, id: usize, auth: &str) -> String {
     if s.is_empty()
         || s.contains("://")
@@ -240,6 +273,41 @@ mod tests {
     fn scrub_names() {
         assert_eq!(label("vless://foo@host", 0, "foo"), "节点 01");
         assert_eq!(label("新加坡", 1, "abc"), "新加坡");
+    }
+    #[test]
+    fn new_protocols_from_v2rayn() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!(
+            "pd-fixture-{}-{}",
+            std::process::id(),
+            crate::store::now()
+        ));
+        std::fs::create_dir(&dir)?;
+        let gui = dir.join("guiConfigs");
+        std::fs::create_dir(&gui)?;
+        let db = Connection::open(gui.join("guiNDB.db"))?;
+        db.execute_batch("CREATE TABLE ProfileItem(IndexId TEXT, Subid TEXT, ConfigType INTEGER, Port INTEGER, Address TEXT, Id TEXT, Security TEXT, Network TEXT,StreamSecurity TEXT,Remarks TEXT);
+            CREATE TABLE ProfileExItem(IndexId TEXT, Sort INTEGER);
+            INSERT INTO ProfileItem VALUES
+            ('n1','g',1,443,'example.org','11111111-1111-1111-1111-111111111111','auto','ws','tls','One'),
+            ('n2','g',3,80,'example.org','demo','aes-128-gcm','tcp','','Two'),
+            ('n3','g',6,443,'example.org','demo','','tcp','tls','Three'),
+            ('n4','g',3,80,'example.org','demo','unsupported','tcp','','Four');")?;
+        drop(db);
+        let cat = Catalog::group(&dir, &json!({"IndexId":"n2"}), "g");
+        std::fs::remove_file(gui.join("guiNDB.db"))?;
+        std::fs::remove_dir(gui)?;
+        std::fs::remove_dir(dir)?;
+        let cat = cat?;
+        assert_eq!(cat.skipped, 1);
+        assert_eq!(
+            cat.nodes
+                .iter()
+                .map(|n| n.info.kind.as_str())
+                .collect::<Vec<_>>(),
+            ["VMess", "SS", "Trojan"]
+        );
+        assert!(cat.nodes[1].info.active);
+        Ok(())
     }
     #[test]
     fn ranges() {

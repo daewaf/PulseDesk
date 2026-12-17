@@ -133,7 +133,7 @@ fn endpoint(n: &Node) -> (&str, &V) {
         };
         (v["server"].as_str().unwrap_or(""), port)
     } else {
-        let addr = &v["settings"]["vnext"][0];
+        let addr = &v["settings"][n.xray_server_key()][0];
         (addr["address"].as_str().unwrap_or(""), &addr["port"])
     }
 }
@@ -314,6 +314,13 @@ impl Pool {
 mod tests {
     use super::*;
     use crate::catalog::Info;
+    #[test]
+    fn distinguish_servers() {
+        let a = crate::protocol::link("trojan", "demo@example.org:443", 0).unwrap();
+        let b = crate::protocol::link("ss", "aes-256-gcm:demo@example.com:443", 1).unwrap();
+        assert_ne!(endpoint(&a), endpoint(&b));
+        assert_eq!(endpoint(&a).0, "example.org");
+    }
     #[test]
     fn stale_evidence_never_triggers_remote_failover() {
         let t = Instant::now();

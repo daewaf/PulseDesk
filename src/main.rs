@@ -8,6 +8,7 @@ mod flows;
 mod hot;
 mod network;
 mod platform;
+mod protocol;
 mod store;
 mod tray;
 #[cfg(test)]

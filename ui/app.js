@@ -7,6 +7,17 @@ const ico = (k) => '<svg><use href="#' + k + '"/></svg>',
       /[<>&"']/g,
       (x) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;", "'": "&#39;" })[x],
     );
+function protocolName(kind) {
+  const names = {
+    WS: "VLESS · WS + TLS",
+    REALITY: "VLESS · REALITY",
+    HY2: "Hysteria2",
+    Trojan: "Trojan",
+    SS: "Shadowsocks",
+    VMess: "VMess",
+  };
+  return Object.hasOwn(names, kind) ? names[kind] : kind;
+}
 let nodes = [],
   results = new Map(),
   inFlight = new Map(),
@@ -177,16 +188,9 @@ function filtered() {
     const r = results.get(n.id);
     return (
       (!q ||
-        (
-          n.name +
-          " " +
-          n.kind +
-          " " +
-          parts(n)[0] +
-          (n.kind === "WS" ? " TLS VLESS" : n.kind === "REALITY" ? " VLESS" : " Hysteria2")
-        )
-          .toLowerCase()
-          .includes(q)) &&
+        (q === "ss"
+          ? n.kind === "SS" || n.name.toLowerCase().includes(q)
+          : [n.name, n.kind, parts(n)[0], protocolName(n.kind)].join(" ").toLowerCase().includes(q))) &&
       (f === "all" ||
         (f === "ok" && r?.ms != null) ||
         (f === "speed" && r?.speed != null) ||
@@ -366,9 +370,11 @@ function draw() {
               ">热备</small>") +
         "</div></td>" +
         '<td><span class="type ' +
-        n.kind +
+        esc(n.kind) +
+        '" title="' +
+        esc(protocolName(n.kind)) +
         '">' +
-        (n.kind === "WS" ? "WS + TLS" : n.kind) +
+        esc(n.kind === "WS" ? "WS + TLS" : n.kind) +
         "</span></td>" +
         '<td title="' +
         (r?.cold ? "首次 " + r.cold + " ms" : "") +

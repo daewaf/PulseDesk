@@ -74,6 +74,7 @@ function cmd(v) {
     {
       system: "正在切换系统代理…",
       use: "正在验证目标节点…",
+      group: "正在验证分组，首选节点不可用时会检查同组备选…",
       updateSub: "正在下载并验证订阅…",
       addSub: "正在添加订阅…",
       check: "正在检查线路…",
@@ -298,10 +299,7 @@ function syncDesk(v) {
   if (!n) return;
   text("current", parts(n)[1].split(/\s*[|｜]\s*/)[0]);
   $("current").title = n.name;
-  text(
-    "coreLabel",
-    n.kind === "HY2" ? "Hysteria2" : n.kind === "WS" ? "VLESS · WS + TLS" : "VLESS · REALITY",
-  );
+  text("coreLabel", protocolName(n.kind));
   text("groupLabel", desk.groups[desk.group].name);
   stateHealth(desk);
   $("source").innerHTML = "<i></i>127.0.0.1:" + desk.actual;
@@ -362,7 +360,9 @@ function showSubs() {
         " 条记录 · " +
         (s.updated ? new Date(s.updated * 1000).toLocaleString("zh-CN") : "本地导入") +
         (s.interval ? " · 每 " + s.interval + " 小时更新" : " · 手动更新") +
-        (s.skipped ? " · 跳过 " + s.skipped + " 条" : "") +
+        (s.notice
+          ? '<span class="subNotice">' + esc(s.notice) + "</span>"
+          : s.skipped ? " · 跳过 " + s.skipped + " 条" : "") +
         "</p></div>" +
         (!active ? '<button class="lineBtn" data-sub="group" data-index="' + i + '">使用</button>' : "") +
         (s.canUpdate
@@ -401,7 +401,7 @@ function editSub(i) {
             "</option>",
         )
         .join("") +
-      "</select></label><p>支持 Base64 或逐行 VLESS、Hysteria2 分享链接。定时更新通过当前节点进行。链接只保存在 Windows 当前用户的加密配置中。</p>",
+      "</select></label><p>支持 Base64 或逐行 VLESS、Trojan、Shadowsocks、VMess 和 Hysteria2 分享链接。订阅导入保留 TLS 证书校验。定时更新通过当前节点进行。链接只保存在 Windows 当前用户的加密配置中。</p>",
     () => {
       const v = {
         action: add ? "addSub" : "editSub",
