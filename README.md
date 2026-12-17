@@ -2,19 +2,40 @@
 
 # PulseDesk
 
-使用 Rust、Tao、Wry 和 WebView2 构建的 Windows x64 桌面代理客户端。支持从本地 v2rayN 导入配置，使用 Xray 和 sing-box 处理代理协议。
+**节点超时自动无感切换 · 1 主 2 热备 · 专为 Codex 优化**
+
+主节点超时时，PulseDesk 会复查当前线路和热备节点。确认故障后，已通过验证的热备自动接管新连接，本地代理端口保持不变。
+
+**[直接下载 Windows x64 客户端](https://github.com/daewaf/PulseDesk/releases/download/v0.4.2/PulseDesk-0.4.2-Windows-x64.exe)**　·　[下载含使用说明的 ZIP](https://github.com/daewaf/PulseDesk/releases/download/v0.4.2/PulseDesk-0.4.2-Windows-x64.zip)　·　[版本说明与校验值](https://github.com/daewaf/PulseDesk/releases/tag/v0.4.2)
+
+首次使用需要 Windows x64、WebView2 和你自己的 v2rayN 配置及内核。下载包不含节点、订阅或第三方内核。
+
+## 为什么为 Codex 单独做连接检查
+
+| 场景 | PulseDesk 如何处理 |
+| --- | --- |
+| 节点超时或断线 | 智能无感模式提前启动两个独立热备。检测到异常后复验线路，主内核退出时可直接使用近期验证通过的热备。 |
+| 网页能打开，Codex 却连不上 | 开启 Codex 智能保护后，单独验证 HTTP 和 Responses WebSocket 握手。连续两次完整诊断确认故障，且热备通过复验后切换。 |
+| Codex 正在思考或连接空闲 | 空闲不计时。等待回复静默达到 10 秒时只触发复查，网络正常就继续等待。 |
+| 单条连接持续写不出去 | 持续写入阻塞且无回包达到阈值时复验热备。切换时只让仍阻塞的连接重试，保留其他健康连接。 |
+
+「无感」指无需手动选择新节点或修改代理地址。已有 TCP 会话无法迁移，正在生成的回复仍可能短暂重连。热备不足时界面会显示实际就绪数。
+
+## 快速开始
+
+1. 运行下载的 EXE，或解压 ZIP 后运行 `PulseDesk.exe`。首次导入时可保持 v2rayN 正在运行，或通过下方 `--root` 参数指定它的安装目录。
+2. 确认节点导入后，退出原代理客户端，检查 PulseDesk 右上角的实际端口，再按需开启「系统代理」。
+3. 打开「智能无感」。使用 Codex 时，请先安装并登录 Windows 版 Codex，再打开「Codex 智能保护」。确认「2 / 2 就绪」和「WebSocket 已验证」。仅经过 PulseDesk 的连接受保护。
 
 ## 主要功能
 
 - **节点与测速**　切换节点，批量测试连接延迟，按延迟筛选后测速或全量测速。
 - **订阅与分流**　管理 HTTPS 订阅、分流规则、DNS 和 Windows 用户代理。
 - **流量监控**　显示当前出口的上下行速率、累计流量及最近 60 秒曲线。
-- **自动切换**　支持标准模式和一主两热备。热备需要通过健康检查才能接管。
-- **Codex 智能保护**　可选用本机已登录的 Codex CLI 验证 HTTP 和 WebSocket。静默复查默认 10 秒。空闲和等待回复本身不会触发换线。
 
 ## 从源码运行
 
-需要 Windows x64、Rust MSVC 工具链、Visual Studio C++ 生成工具、Windows SDK 和 WebView2 Runtime。建议使用 Rust 1.91.1 或更高版本。
+PulseDesk 使用 Rust、Tao、Wry 和 WebView2 构建。编译需要 Windows x64、Rust MSVC 工具链、Visual Studio C++ 生成工具、Windows SDK 和 WebView2 Runtime。建议使用 Rust 1.91.1 或更高版本。
 
 ```powershell
 .\build.ps1
